@@ -20,7 +20,7 @@ var sites = require('users/forestwatchng/forestwatchng:lib/sites');
 var CHOSEN = {
   omo: 0,        // 132,475 ha mapped (reported ~130,500 ha)
   gambari: 0,    // 17,248 ha mapped
-  obahills: null // reported 4,225-5,250 ha (Oba Hills National Park since Dec 2024); centre ~7.78 N, 4.12 E
+  obahills: 0    // WDPA 36808 'Oba Hills', National Park, 4,953 ha mapped (reported 4,225-5,250 ha)
 };
 
 // Run one reserve at a time, so finished boundaries are not exported again.
