@@ -11,6 +11,8 @@
  *   d. Site test: set APPLY_SITE = 'gambari' (needs R1 run for Gambari).
  *   e. Which inputs the model uses most.
  *   f. Test a again with only the inputs that change over time (memorisation check).
+ *   g. Transfer check on APPLY_SITE: Omo model with changing inputs only, and the simple rule.
+ *   A reserve's own model: set TRAIN_SITE = APPLY_SITE and run test a (no hand labels needed).
  *
  * STEP 2 - Export the risk score (starts one task; run it from the Tasks tab)
  *   Risk score from inputs at the end of 2024 (no 2025 data used) -> risk_score_<site>_2024.
@@ -28,7 +30,7 @@ var cfg = require('users/forestwatchng/forestwatchng:lib/config');
 var sites = require('users/forestwatchng/forestwatchng:lib/sites');
 
 var STEP = 1;                    // 1 = tests, 2 = export risk score, 3 = replay + map
-var TEST = 'a';                  // STEP 1 only: run one test at a time: 'a', 'b', 'c', 'd' (Gambari), 'e', 'f'
+var TEST = 'a';                  // STEP 1 only: run one test at a time: 'a', 'b', 'c', 'd' (Gambari), 'e', 'f', 'g'
 var TRAIN_SITE = 'omo';
 var APPLY_SITE = 'omo';          // 'gambari' = independent test on a site the model never saw
 var EXPORT = false;              // STEP 3 only: export the final risk layer
@@ -107,6 +109,16 @@ if (STEP === 1) {
       return train.filter(ee.Filter.eq('fold', k)).classify(m, 'p');
     })).flatten();
     printAuc('f. Spatial-block test, changing inputs only', cvf);
+  }
+  if (TEST === 'g') {
+    // Transfer check on APPLY_SITE: (1) Omo model with changing inputs only,
+    // (2) the simple rule on the same samples, for comparison with test d.
+    var DYN2 = ['d_loss', 'loss_dens', 'd_edge', 'forest_dens'];
+    var other = ee.FeatureCollection(cfg.ASSET_ROOT + '/risk_train_' + APPLY_SITE);
+    var mg = newRF().train(train, 'loss', DYN2);
+    printAuc('g1. ' + TRAIN_SITE + ' model, changing inputs only, tested on ' + APPLY_SITE, other.classify(mg, 'p'));
+    printAuc('g2. Simple rule on ' + APPLY_SITE,
+      other.map(function(f) { return f.set('p', ee.Number(1).subtract(ee.Number(f.get('d_loss')).divide(5000))); }));
   }
   if (TEST === 'e') {
     var m2 = newRF().train(train, 'loss', FEATURES);
