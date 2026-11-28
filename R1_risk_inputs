@@ -34,7 +34,7 @@
 var cfg = require('users/forestwatchng/forestwatchng:lib/config');
 var sites = require('users/forestwatchng/forestwatchng:lib/sites');
 
-var SITE = 'omo';
+var SITE = 'omo';                // 'omo', 'gambari' or 'obahills'
 var EXPORT = false;              // set to true once the printed checks look right
 var TRAIN_YEARS = [17, 18, 19, 20, 21, 22];
 var HORIZON = 2;                 // years ahead that the model predicts

@@ -31,7 +31,7 @@ var sites = require('users/forestwatchng/forestwatchng:lib/sites');
 
 var STEP = 1;                    // 1 = tests, 2 = export risk score, 3 = replay + map
 var TEST = 'a';                  // STEP 1 only: run one test at a time: 'a', 'b', 'c', 'd' (Gambari), 'e', 'f', 'g'
-var TRAIN_SITE = 'omo';
+var TRAIN_SITE = 'omo';          // each reserve uses its own model: set both sites the same
 var APPLY_SITE = 'omo';          // 'gambari' = independent test on a site the model never saw
 var EXPORT = false;              // STEP 3 only: export the final risk layer
 var SEED = 42;

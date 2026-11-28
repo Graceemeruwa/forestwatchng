@@ -11,7 +11,8 @@ exports.ASSET_ROOT = 'projects/forestwatchng/assets/forestwatch';
 // Study sites. 'name' is the text searched for in the WDPA protected-areas database.
 exports.SITES = {
   omo:     {name: 'Omo',     role: 'development'},
-  gambari: {name: 'Gambari', role: 'independent test'}
+  gambari: {name: 'Gambari', role: 'independent test'},
+  obahills: {name: 'Oba', role: 'third reserve (own risk model); now Oba Hills National Park'}
 };
 
 // Buffer around each reserve, in metres. Encroachment starts at the edges.

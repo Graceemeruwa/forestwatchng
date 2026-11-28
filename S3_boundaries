@@ -1,6 +1,6 @@
 /**** S3 - Reserve boundaries (owner: Abiodun) ****
  * Goal: save one clean boundary per reserve as an asset:
- *   <ASSET_ROOT>/boundary_omo  and  <ASSET_ROOT>/boundary_gambari
+ *   <ASSET_ROOT>/boundary_<site>  (omo, gambari, obahills). Set ONLY to the reserve to run.
  *
  * Steps
  * 1. Run. For each reserve the Console shows how many WDPA matches were found,
@@ -10,7 +10,7 @@
  *    run again, and start the export task in the Tasks tab.
  * 4. If there is no match, or a better (official) boundary is available, upload it instead:
  *    Assets > NEW > Shape files (.shp .shx .dbf .prj, zipped or together)
- *    and save it with the same asset name (boundary_omo / boundary_gambari).
+ *    and save it with the same asset name (boundary_omo / boundary_gambari / boundary_obahills).
  *    Replacing the asset later is fine: every other script reads it by name.
  */
 var cfg = require('users/forestwatchng/forestwatchng:lib/config');
@@ -19,10 +19,14 @@ var sites = require('users/forestwatchng/forestwatchng:lib/sites');
 // Position of the correct match in each list (0 = first). Leave null to skip export.
 var CHOSEN = {
   omo: 0,        // 132,475 ha mapped (reported ~130,500 ha)
-  gambari: 0    // 17,248 ha mapped
+  gambari: 0,    // 17,248 ha mapped
+  obahills: null // reported 4,225-5,250 ha (Oba Hills National Park since Dec 2024); centre ~7.78 N, 4.12 E
 };
 
-Object.keys(cfg.SITES).forEach(function(key) {
+// Run one reserve at a time, so finished boundaries are not exported again.
+var ONLY = 'obahills';   // 'omo', 'gambari' or 'obahills'
+
+[ONLY].forEach(function(key) {
   var matches = sites.searchWDPA(cfg.SITES[key].name);
   var list = matches.toList(10);
   print(key + ': number of WDPA matches', matches.size());
@@ -38,7 +42,8 @@ Object.keys(cfg.SITES).forEach(function(key) {
     });
   });
 
-  Map.addLayer(matches, {color: key === 'omo' ? 'yellow' : 'cyan'}, key + ' (WDPA matches)');
+  Map.addLayer(matches, {color: 'yellow'}, key + ' (WDPA matches)');
+  Map.centerObject(matches, 11);
 
   var idx = CHOSEN[key];
   if (idx !== null) {
@@ -51,4 +56,3 @@ Object.keys(cfg.SITES).forEach(function(key) {
   }
 });
 
-Map.setCenter(3.9, 7.0, 8);
