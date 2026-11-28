@@ -1,0 +1,187 @@
+/**** R3 - Risk model: all exports for every reserve in one run (owner: Abiodun) ****
+ * Creates the export tasks that R1 and R2 make one at a time, for each reserve in SITES,
+ * using each reserve's own model. Same inputs, samples, seeds and settings as R1 and R2.
+ *
+ * It skips any output that already exists in the asset folder, so it is safe to rerun.
+ * To redo an output, delete it in the Assets tab first (exports do not overwrite).
+ *
+ * Every task is independent: nothing has to finish before another starts. After Run,
+ * open the Tasks tab and click Run on each task (Earth Engine needs one click per task).
+ *
+ * Per reserve:
+ *   risk_train_<site>        training samples (table, asset)
+ *   risk_feat_<site>_2024    inputs at the end of 2024 (image, asset)
+ *   risk_<site>_2024         band 'risk' (score) + 'risk_class' (0 lower, 1 top 20%, 2 top 10%)
+ *   risk_<site>_2024.tif     the same, as a GeoTIFF in Drive folder 'forestsight'
+ *   replay_<site>.csv        2025 replay numbers (model vs simple rule), in Drive
+ *
+ * No map and almost no printing, so the browser stays responsive.
+ * If you change a setting here, change it in R1/R2 too, so the scripts stay consistent.
+ */
+var cfg = require('users/forestwatchng/forestwatchng:lib/config');
+var sites = require('users/forestwatchng/forestwatchng:lib/sites');
+
+var SITES = ['omo', 'gambari', 'obahills'];
+// Drive files (GeoTIFF + replay CSV) cannot be checked from here. List the reserves that
+// still need them; Oba Hills' GeoTIFF is already in Drive, but its replay CSV is not.
+var DRIVE_TIF = ['omo', 'gambari'];
+var DRIVE_CSV = ['omo', 'gambari', 'obahills'];
+
+// Same settings as R1 and R2.
+var TRAIN_YEARS = [17, 18, 19, 20, 21, 22];
+var HORIZON = 2;
+var PREDICT_YEAR = 24;
+var N_LOSS = 300;
+var N_STAY = 900;
+var BLOCK_M = 2000;
+var FOLDS = 5;
+var SEED = 42;
+var TREES = 150;
+var CRS = 'EPSG:32631';
+var SCALE = 30;
+var FEATURES = ['d_loss', 'loss_dens', 'd_edge', 'forest_dens', 'd_road', 'd_settle',
+                'elev', 'slope', 'inside', 'd_bound'];
+
+var gfc = ee.Image('UMD/hansen/global_forest_change_2025_v1_13');
+var lossyear = gfc.select('lossyear').unmask(0);
+var treecover = gfc.select('treecover2000');
+var dem = ee.Image('USGS/SRTMGL1_003');
+var built = ee.Image('JRC/GHSL/P2023A/GHS_BUILT_S/2020').select('built_surface').gt(500);
+
+// Outputs that already exist (so they are skipped).
+var existing = (ee.data.listAssets(cfg.ASSET_ROOT).assets || []).map(function(a) {
+  var id = a.id || a.name;
+  return id.substring(id.lastIndexOf('/') + 1);
+});
+function has(name) { return existing.indexOf(name) !== -1; }
+
+function distanceTo(mask, maxM) {
+  var d = mask.unmask(0).gt(0).distance(ee.Kernel.euclidean(maxM, 'meters'))
+    .unmask(maxM).min(maxM);
+  return maxM > 7000 ? d.reproject({crs: CRS, scale: 50}) : d;
+}
+function forestAt(T) {
+  return treecover.gte(cfg.TREE_COVER_MIN).and(lossyear.eq(0).or(lossyear.gt(T)));
+}
+
+var created = [];
+
+SITES.forEach(function(site) {
+  var aoi = sites.aoi(site);
+  var reserve = sites.boundary(site);
+
+  // ---- Inputs (as in R1) ----
+  var roads = ee.FeatureCollection('projects/sat-io/open-datasets/GRIP4/Africa')
+    .filterBounds(aoi.buffer(15000));
+  var fixed = distanceTo(ee.Image(0).byte().paint(roads, 1, 2), 10000).rename('d_road')
+    .addBands(distanceTo(built, 10000).rename('d_settle'))
+    .addBands(dem.rename('elev'))
+    .addBands(ee.Terrain.slope(dem).rename('slope'))
+    .addBands(ee.Image(0).byte().paint(reserve, 1).rename('inside'))
+    .addBands(distanceTo(ee.Image(0).byte().paint(reserve, 1, 2), 5000).rename('d_bound'));
+
+  function featuresAt(T) {
+    var forest = forestAt(T);
+    var recentLoss = lossyear.gte(T - 4).and(lossyear.lte(T));
+    return distanceTo(recentLoss, 5000).rename('d_loss')
+      .addBands(recentLoss.focalMean(500, 'circle', 'meters').rename('loss_dens'))
+      .addBands(distanceTo(forest.not(), 3000).rename('d_edge'))
+      .addBands(forest.focalMean(500, 'circle', 'meters').rename('forest_dens'))
+      .addBands(fixed)
+      .float();
+  }
+
+  function samplesFor(T) {
+    var lostNext = lossyear.gt(T).and(lossyear.lte(T + HORIZON)).rename('loss');
+    var img = featuresAt(T).addBands(lostNext.toInt()).updateMask(forestAt(T)).clip(aoi);
+    return img.stratifiedSample({
+      numPoints: N_STAY, classBand: 'loss', classValues: [0, 1], classPoints: [N_STAY, N_LOSS],
+      region: aoi, scale: SCALE, projection: CRS, seed: SEED + T, geometries: true, tileScale: 4
+    }).map(function(f) {
+      var xy = f.geometry().transform(CRS, 1).coordinates();
+      var bx = ee.Number(xy.get(0)).divide(BLOCK_M).floor();
+      var by = ee.Number(xy.get(1)).divide(BLOCK_M).floor();
+      return f.set({T: T, block: bx.format('%d').cat('_').cat(by.format('%d')),
+                    fold: bx.multiply(7).add(by.multiply(13)).mod(FOLDS).int()});
+    });
+  }
+
+  var samples = ee.FeatureCollection(TRAIN_YEARS.map(samplesFor)).flatten();
+  var feat = featuresAt(PREDICT_YEAR).updateMask(forestAt(PREDICT_YEAR)).clip(aoi).select(FEATURES);
+
+  // ---- Model, score and classes (as in R2, own model per reserve) ----
+  var model = ee.Classifier.smileRandomForest({numberOfTrees: TREES, minLeafPopulation: 5, seed: SEED})
+    .setOutputMode('PROBABILITY').train(samples, 'loss', FEATURES);
+  var risk = feat.classify(model).rename('risk');
+  var forestMask = feat.select('d_loss').mask().gt(0);
+  var rule = feat.select('d_loss').multiply(-1).rename('rule');
+  var cuts = risk.addBands(rule).reduceRegion({
+    reducer: ee.Reducer.percentile([80, 90]), geometry: aoi, scale: SCALE, crs: CRS,
+    maxPixels: 1e10, tileScale: 4
+  });
+  var flags = {
+    model_top10: risk.gte(ee.Number(cuts.get('risk_p90'))),
+    rule_top10: rule.gte(ee.Number(cuts.get('rule_p90'))),
+    model_top20: risk.gte(ee.Number(cuts.get('risk_p80'))),
+    rule_top20: rule.gte(ee.Number(cuts.get('rule_p80')))
+  };
+  var riskClass = ee.Image(0).where(flags.model_top20, 1).where(flags.model_top10, 2)
+    .updateMask(forestMask).rename('risk_class');
+  var out = risk.addBands(riskClass).float();
+
+  // ---- Replay numbers (as in R2 step 3) ----
+  var loss25 = lossyear.eq(25).and(forestMask);
+  var area = ee.Image.pixelArea().divide(1e4);
+  var img = area.updateMask(forestMask).rename('forest_ha')
+    .addBands(area.updateMask(loss25).rename('loss25_ha'));
+  Object.keys(flags).forEach(function(n) {
+    img = img.addBands(area.updateMask(forestMask.and(flags[n])).rename(n + '_forest_ha'))
+             .addBands(area.updateMask(loss25.and(flags[n])).rename(n + '_loss25_ha'));
+  });
+  var s = img.unmask(0).reduceRegion({
+    reducer: ee.Reducer.sum(), geometry: aoi, scale: SCALE, crs: CRS, maxPixels: 1e10, tileScale: 4
+  });
+  var props = {site: site, forest_ha: s.get('forest_ha'), loss25_ha: s.get('loss25_ha')};
+  Object.keys(flags).forEach(function(n) {
+    props[n + '_watch_pct'] = ee.Number(s.get(n + '_forest_ha')).divide(s.get('forest_ha')).multiply(100);
+    props[n + '_capture_pct'] = ee.Number(s.get(n + '_loss25_ha')).divide(s.get('loss25_ha')).multiply(100);
+  });
+  var replay = ee.FeatureCollection([ee.Feature(null, props).set(cuts)]);
+
+  // ---- Exports (skipping what exists) ----
+  function addTask(name, fn) {
+    if (has(name)) { return; }
+    fn();
+    created.push(name);
+  }
+  addTask('risk_train_' + site, function() {
+    Export.table.toAsset({collection: samples, description: 'risk_train_' + site,
+      assetId: cfg.ASSET_ROOT + '/risk_train_' + site});
+  });
+  addTask('risk_feat_' + site + '_2024', function() {
+    Export.image.toAsset({image: feat, description: 'risk_feat_' + site + '_2024',
+      assetId: cfg.ASSET_ROOT + '/risk_feat_' + site + '_2024',
+      region: aoi, crs: CRS, scale: SCALE, maxPixels: 1e10});
+  });
+  addTask('risk_' + site + '_2024', function() {
+    Export.image.toAsset({image: out, description: 'risk_' + site + '_2024',
+      assetId: cfg.ASSET_ROOT + '/risk_' + site + '_2024',
+      region: aoi, crs: CRS, scale: SCALE, maxPixels: 1e10});
+  });
+  if (DRIVE_TIF.indexOf(site) !== -1) {
+    Export.image.toDrive({image: out, description: 'risk_' + site + '_2024_tif',
+      folder: 'forestsight', fileNamePrefix: 'risk_' + site + '_2024',
+      region: aoi, crs: CRS, scale: SCALE, maxPixels: 1e10});
+    created.push('risk_' + site + '_2024_tif');
+  }
+  if (DRIVE_CSV.indexOf(site) !== -1) {
+    Export.table.toDrive({collection: replay, description: 'replay_' + site,
+      folder: 'forestsight', fileNamePrefix: 'replay_' + site, fileFormat: 'CSV'});
+    created.push('replay_' + site);
+  }
+});
+
+print('Tasks created (click Run on each in the Tasks tab):', created);
+print('Skipped because they already exist:', existing.filter(function(n) {
+  return SITES.some(function(s) { return n.indexOf('_' + s) !== -1 && n.indexOf('risk') === 0; });
+}));
