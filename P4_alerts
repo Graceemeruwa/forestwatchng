@@ -62,6 +62,19 @@ var DSTART = DEND.subtract(cfg.LAST90_DAYS);
 var treecover = ee.Image('UMD/hansen/global_forest_change_2025_v1_13').select('treecover2000');
 var area = ee.Image.pixelArea().divide(1e4);             // ha
 
+// Distances to roads and settlements, as in R1, but for every pixel (the stored inputs only
+// cover forest at the end of 2024, and new clearings are often just outside it).
+function distanceTo(mask, maxM) {
+  return mask.unmask(0).gt(0).distance(ee.Kernel.euclidean(maxM, 'meters'))
+    .unmask(maxM).min(maxM).reproject({crs: CRS, scale: 50});
+}
+function distances(aoi) {
+  var roads = ee.FeatureCollection('projects/sat-io/open-datasets/GRIP4/Africa').filterBounds(aoi.buffer(15000));
+  var built = ee.Image('JRC/GHSL/P2023A/GHS_BUILT_S/2020').select('built_surface').gt(500);
+  return distanceTo(ee.Image(0).byte().paint(roads, 1, 2), 10000).rename('d_road')
+    .addBands(distanceTo(built, 10000).rename('d_settle'));
+}
+
 SITES.forEach(function(site) {
   var aoi = sites.aoi(site);
   var reserve = sites.boundary(site);
@@ -144,7 +157,7 @@ SITES.forEach(function(site) {
     var stack = day.updateMask(recent).rename('day')
       .addBands(conf.updateMask(recent).rename('conf'))
       .addBands(risk.select('risk_class').unmask(0).rename('rc'))
-      .addBands(feat.select(['d_road', 'd_settle']));
+      .addBands(distances(aoi));
     var firms = ee.ImageCollection('FIRMS').select('T21');
 
     var hot = patches.map(function(f) {
@@ -180,8 +193,8 @@ SITES.forEach(function(site) {
         window_end: dateOf(siteEnd.subtract(1)),
         confidence: ee.List(['low', 'low', 'low', 'high', 'highest']).get(c),
         inside_reserve: inside, risk_class: ee.List(['lower', 'top 20%', 'top 10%']).get(rc.int()),
-        dist_road_m: ee.Number(s.get('d_road_mean')).round(),
-        dist_settlement_m: ee.Number(s.get('d_settle_mean')).round(),
+        dist_road_m: ee.Algorithms.If(s.get('d_road_mean'), ee.Number(s.get('d_road_mean')).round(), null),
+        dist_settlement_m: ee.Algorithms.If(s.get('d_settle_mean'), ee.Number(s.get('d_settle_mean')).round(), null),
         fire_detections: fire, driver: driver,
         lon: ee.Number(xy.get(0)), lat: ee.Number(xy.get(1))
       });
