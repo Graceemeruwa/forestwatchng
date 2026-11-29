@@ -1,0 +1,79 @@
+/**** P5 - Month-by-month replay: was clearing flagged before it happened? (owner: Abiodun) ****
+ * The risk map was made from data up to 31 Dec 2024. GFW integrated alerts give the date each
+ * clearing was first seen. For every month from January 2025, this script measures how much
+ * alert area fell inside the end-2024 top 10% / top 20% (model and simple rule), so the app can
+ * play 2025-2026 forward month by month with a running counter:
+ *   "By <month>, X% of the clearing detected since January 2025 was in zones flagged in advance,
+ *    on average Y months after they were flagged."
+ *
+ * Outputs (Drive folder 'forestsight'):
+ *   replay_monthly_<site>.csv   per month: alert area (all confidence levels, over end-2024
+ *                               forest) in total and inside model/rule top 10% and top 20%
+ *   alerts_month_<site>.tif     month of first alert per 30 m pixel (1 = Jan 2025, 2 = Feb ...),
+ *                               for the replay map; 0 = no alert
+ * Only reserves with GFW alert coverage (Oba Hills has almost none).
+ * Exports only. Click Run on each task in the Tasks tab.
+ */
+var cfg = require('users/forestwatchng/forestwatchng:lib/config');
+var sites = require('users/forestwatchng/forestwatchng:lib/sites');
+
+var SITES = ['omo', 'gambari'];
+var CRS = 'EPSG:32631';
+var ALERTS_ID = 'projects/forma-250/assets/gfw_integrated_alerts/default_latest';
+var info = ee.data.getAsset(ALERTS_ID);
+var raw = (info.type === 'IMAGE_COLLECTION' || info.type === 'ImageCollection')
+  ? ee.ImageCollection(ALERTS_ID).mosaic() : ee.Image(ALERTS_ID);
+raw = raw.select(0);
+raw = raw.updateMask(raw.gt(0));
+var day = raw.mod(10000).rename('day');                   // days since 2014-12-31
+var BASE = ee.Date('2014-12-31');
+var START = ee.Date('2025-01-01');
+var nMonths = ee.Date(cfg.LAST90_END).difference(START, 'month').floor().add(1);
+var area = ee.Image.pixelArea().divide(1e4);
+
+// Month index of each alert: 1 = January 2025. Alerts before 2025 are left out.
+var dayStart = START.difference(BASE, 'day').round();
+var monthIdx = ee.Image(ee.List.sequence(0, nMonths.subtract(1)).iterate(function(i, acc) {
+  var m0 = START.advance(i, 'month');
+  var d0 = m0.difference(BASE, 'day').round();
+  var d1 = m0.advance(1, 'month').difference(BASE, 'day').round();
+  return ee.Image(acc).where(day.gte(d0).and(day.lt(d1)), ee.Number(i).add(1));
+}, ee.Image(0).updateMask(day.gte(dayStart)))).rename('month').toByte();
+
+SITES.forEach(function(site) {
+  var aoi = sites.aoi(site);
+  var risk = ee.Image(cfg.ASSET_ROOT + '/risk_' + site + '_2024');
+  var feat = ee.Image(cfg.ASSET_ROOT + '/risk_feat_' + site + '_2024');
+  var forest = risk.select('risk').mask().gt(0);
+  var dl = feat.select('d_loss');
+  var cuts = dl.reduceRegion({reducer: ee.Reducer.percentile([10, 20]), geometry: aoi,
+    scale: 30, crs: CRS, maxPixels: 1e10, tileScale: 4});
+  var cls = risk.select('risk_class');
+  var flags = {
+    model10: cls.eq(2), model20: cls.gte(1),
+    rule10: dl.lte(ee.Number(cuts.get('d_loss_p10'))), rule20: dl.lte(ee.Number(cuts.get('d_loss_p20')))
+  };
+
+  var rows = ee.FeatureCollection(ee.List.sequence(1, nMonths).map(function(m) {
+    var inMonth = monthIdx.eq(ee.Number(m)).and(forest);
+    var img = area.updateMask(inMonth).rename('alert_ha');
+    Object.keys(flags).forEach(function(f) {
+      img = img.addBands(area.updateMask(inMonth.and(flags[f])).rename(f + '_ha'));
+    });
+    var s = img.unmask(0).reduceRegion({reducer: ee.Reducer.sum(), geometry: aoi,
+      scale: 10, crs: CRS, maxPixels: 1e11, tileScale: 8});
+    return ee.Feature(null, s).set({site: site, month: START.advance(ee.Number(m).subtract(1), 'month').format('YYYY-MM')});
+  }));
+  Export.table.toDrive({collection: rows, description: 'replay_monthly_' + site, folder: 'forestsight',
+    fileNamePrefix: 'replay_monthly_' + site, fileFormat: 'CSV',
+    selectors: ['site', 'month', 'alert_ha', 'model10_ha', 'model20_ha', 'rule10_ha', 'rule20_ha']});
+
+  // Map layer: earliest alert month per 30 m pixel (computed from the 10 m alerts, not averaged).
+  var month30 = monthIdx.updateMask(forest).reproject({crs: CRS, scale: 10})
+    .reduceResolution({reducer: ee.Reducer.min(), maxPixels: 64})
+    .reproject({crs: CRS, scale: 30}).unmask(0).toByte();
+  Export.image.toDrive({image: month30.clip(aoi), description: 'alerts_month_' + site, folder: 'forestsight',
+    fileNamePrefix: 'alerts_month_' + site, region: aoi, crs: CRS, scale: 30, maxPixels: 1e10});
+});
+
+print('Months covered: January 2025 to ' + cfg.LAST90_END.slice(0, 7) + '. Tasks created: click Run on each.');

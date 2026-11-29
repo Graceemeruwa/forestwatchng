@@ -1,5 +1,7 @@
 # ForestSight
 
+Methods, parameters and results: see `METHODS.md`.
+
 Early warning and hotspot prioritisation for Nigerian forest reserves (Wale Lab Hackathon 2026).
 Pilot: Omo Forest Reserve (Ogun). Independent test: Gambari Forest Reserve (Oyo).
 
@@ -28,6 +30,7 @@ This repository mirrors the Earth Engine Code Editor repository
 | R2 | `R2_risk_model` (STEP 1, 2, 3) | Abiodun | `risk_score_<site>_2024`, `risk_<site>_2024` (+ GeoTIFF in Drive) |
 | R3 | `R3_export_all` | Abiodun | all risk exports for every reserve (skips existing assets) |
 | B1 | `B1_export_boundaries` | Abiodun | `boundary_<site>.geojson` in Drive, for the app |
+| P5 | `P5_replay_monthly` | Abiodun | `replay_monthly_<site>.csv`, `alerts_month_<site>.tif` (month-by-month replay) |
 | P4 | `P4_alerts` | Abiodun | `alerts_check_<site>.csv` (replay vs GFW alerts, lead time), `hotspots_<site>.geojson` (recent clearings, drivers, urgency) |
 
 Run each script for `SITE = 'omo'` first, then `'gambari'`. Start the export tasks
