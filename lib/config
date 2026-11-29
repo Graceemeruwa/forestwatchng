@@ -33,8 +33,6 @@ exports.WINDOWS = {
   recent:   {start: '2025-11-01', end: '2026-04-01', label: 'dry_2025_26'}
 };
 
-// The last-90-days window is computed from a fixed end date so that results
-// can be reproduced. Update this date when you rerun the early-warning check.
 // End of the 'last 90 days' window: today's date when the script runs (inclusive).
 // To fix a date for a reproducible run, replace with a string, e.g. '2026-11-28'.
 exports.LAST90_END = new Date().toISOString().slice(0, 10);
