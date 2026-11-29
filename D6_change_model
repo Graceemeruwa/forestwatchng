@@ -22,6 +22,9 @@ var EXPORT = false;       // set to true once the map looks right, then run the 
 // Which labels to train on: 'v2' = the final labelling round (default);
 // 'calibration' = the earlier calibration labels (for testing only).
 var LABEL_SET = 'v2';
+// Round-2 calibration labels made before the expert session: not used for training.
+var EXCLUDE = ['labels_v2_train_omo_abiodun_100_129', 'labels_v2_train_omo_aishat_100_129'];
+var USE_LOW_CONF = false;        // true = also train on labels marked low confidence
 
 var NAMES = ['stable forest', 'forest loss', 'non-forest'];
 var aoi = sites.aoi(SITE);
@@ -45,7 +48,8 @@ var ids = (ee.data.listAssets(cfg.ASSET_ROOT).assets || [])
   .map(function(a) { return a.id || a.name; })
   .filter(function(id) {
     var tag = LABEL_SET === 'v2' ? '/labels_v2_train_' : '/labels_train_';
-    return id.indexOf(tag + SITE + '_') !== -1;
+    var name = id.substring(id.lastIndexOf('/') + 1);
+    return id.indexOf(tag + SITE + '_') !== -1 && EXCLUDE.indexOf(name) === -1;
   });
 print('Label assets used', ids);
 
@@ -54,16 +58,26 @@ ee.FeatureCollection(ids.map(function(id) { return ee.FeatureCollection(id); }))
     var xy = f.geometry().coordinates();
     return f.set('lon', xy.get(0), 'lat', xy.get(1));
   })
-  .reduceColumns(ee.Reducer.toList(5), ['pid', 'class', 'low_conf', 'lon', 'lat'])
+  .reduceColumns(ee.Reducer.toList(6), ['pid', 'class', 'low_conf', 'lon', 'lat', 'labeller'])
   .get('list').evaluate(function(rows) {
-    // Votes per point, ignoring skips (-1) and low-confidence labels.
-    var votes = {}, where = {};
+    // One answer per person per point (if someone saved a point twice with different answers,
+    // the point becomes a tie and is dropped), then majority vote. Skips (-1) are ignored, and
+    // low-confidence labels too unless USE_LOW_CONF is true.
+    var byWho = {}, where = {};
     rows.forEach(function(r) {
-      var pid = r[0], cls = r[1], low = r[2];
+      var pid = r[0], cls = r[1], low = r[2], who = r[5];
       where[pid] = [r[3], r[4]];
-      if (cls === -1 || low === 1) { return; }
-      votes[pid] = votes[pid] || {};
-      votes[pid][cls] = (votes[pid][cls] || 0) + 1;
+      if (cls === -1 || (low === 1 && !USE_LOW_CONF)) { return; }
+      byWho[pid] = byWho[pid] || {};
+      byWho[pid][who] = byWho[pid][who] || {};
+      byWho[pid][who][cls] = 1;
+    });
+    var votes = {};
+    Object.keys(byWho).forEach(function(pid) {
+      votes[pid] = {};
+      Object.keys(byWho[pid]).forEach(function(who) {
+        Object.keys(byWho[pid][who]).forEach(function(cls) { votes[pid][cls] = (votes[pid][cls] || 0) + 1; });
+      });
     });
     var feats = [], dropped = 0;
     Object.keys(votes).forEach(function(pid) {

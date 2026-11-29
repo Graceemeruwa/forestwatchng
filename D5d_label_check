@@ -1,0 +1,120 @@
+/**** D5d - Final label check before the change model (owner: Abiodun) ****
+ * Reads the v2 training labels (labels_v2_train_<site>_...), leaving out the round-2
+ * calibration files (labelled before the expert session), and prints:
+ *   1. the files used and how many labels each holds
+ *   2. coverage: which of points 0-749 have no usable label
+ *   3. labels per labeller and class, skips and low-confidence counts
+ *   4. points labelled twice by the same person with different answers (fix these)
+ *   5. points labelled by more than one person (should not happen in the split)
+ *   6. every LOSS label, with where to find it in the labelling app, for Abiodun to check
+ * The map shows all points coloured by class (loss in red).
+ *
+ * To check a point in D5_label_app_v2: set START and END to that labeller's range, then type
+ * the "go to" number shown below.
+ */
+var cfg = require('users/forestwatchng/forestwatchng:lib/config');
+
+var SITE = 'omo';
+var N_POINTS = 750;
+var RANGES = {abiodun: [0, 250], Olamilekan: [250, 500], aishat: [500, 750]};   // START, END per labeller
+// Files left out: round-2 calibration labels made before the expert session.
+var EXCLUDE = ['labels_v2_train_omo_abiodun_100_129', 'labels_v2_train_omo_aishat_100_129'];
+var NAMES = {0: 'forest', 1: 'loss', 2: 'non-forest', '-1': 'skip'};
+
+var ids = (ee.data.listAssets(cfg.ASSET_ROOT).assets || []).map(function(a) { return a.id || a.name; })
+  .filter(function(id) {
+    var name = id.substring(id.lastIndexOf('/') + 1);
+    return name.indexOf('labels_v2_train_' + SITE + '_') === 0 && EXCLUDE.indexOf(name) === -1;
+  });
+print('1. Label files used (' + ids.length + ')', ids);
+
+var all = ee.FeatureCollection(ids.map(function(id) {
+  var name = id.substring(id.lastIndexOf('/') + 1);
+  return ee.FeatureCollection(id).map(function(f) { return f.set('file', name); });
+})).flatten();
+print('   Labels per file', all.aggregate_histogram('file'));
+
+var cand = ee.FeatureCollection(cfg.ASSET_ROOT + '/cand_' + SITE);
+
+all.map(function(f) {
+  var xy = f.geometry().coordinates();
+  return f.set('lon', xy.get(0), 'lat', xy.get(1));
+}).reduceColumns(ee.Reducer.toList(6), ['pid', 'labeller', 'class', 'low_conf', 'lon', 'lat'])
+  .get('list').evaluate(function(rows, err) {
+    if (err) { print('Error reading labels', err); return; }
+    var byPid = {};          // pid -> labeller -> list of {cls, low}
+    var where = {};
+    rows.forEach(function(r) {
+      var pid = r[0], who = r[1];
+      where[pid] = [r[4], r[5]];
+      byPid[pid] = byPid[pid] || {};
+      byPid[pid][who] = byPid[pid][who] || [];
+      byPid[pid][who].push({cls: r[2], low: r[3]});
+    });
+
+    // 2. Coverage
+    var missing = [];
+    for (var i = 0; i < N_POINTS; i++) {
+      var pid = ('000' + i).slice(-4);
+      var usable = byPid[pid] && Object.keys(byPid[pid]).some(function(w) {
+        return byPid[pid][w].some(function(l) { return l.cls !== -1; });
+      });
+      if (!usable) { missing.push(pid); }
+    }
+    print('2. Points with no usable label (missing or skipped): ' + missing.length, missing);
+
+    // 3. Counts per labeller
+    var counts = {};
+    Object.keys(byPid).forEach(function(pid) {
+      Object.keys(byPid[pid]).forEach(function(w) {
+        var l = byPid[pid][w][byPid[pid][w].length - 1];
+        counts[w] = counts[w] || {forest: 0, loss: 0, 'non-forest': 0, skip: 0, low_confidence: 0, total: 0};
+        counts[w][NAMES[String(l.cls)]] += 1;
+        counts[w].low_confidence += l.low === 1 ? 1 : 0;
+        counts[w].total += 1;
+      });
+    });
+    print('3. Labels per labeller (last answer per point)', counts);
+
+    // 4 and 5. Conflicts
+    var selfConflicts = [], shared = [];
+    Object.keys(byPid).sort().forEach(function(pid) {
+      var who = Object.keys(byPid[pid]);
+      who.forEach(function(w) {
+        var classes = byPid[pid][w].map(function(l) { return l.cls; });
+        if (classes.some(function(c) { return c !== classes[0]; })) {
+          selfConflicts.push('pid ' + pid + ' | ' + w + ': ' + classes.map(function(c) { return NAMES[String(c)]; }).join(' then '));
+        }
+      });
+      if (who.length > 1) {
+        shared.push('pid ' + pid + ' | ' + who.map(function(w) {
+          return w + ': ' + NAMES[String(byPid[pid][w][byPid[pid][w].length - 1].cls)];
+        }).join(' | '));
+      }
+    });
+    print('4. Same person, different answers (fix in the app, then save again): ' + selfConflicts.length, selfConflicts);
+    print('5. Points labelled by more than one person: ' + shared.length, shared);
+
+    // 6. Loss list
+    var losses = [], lossFeats = [], allFeats = [];
+    Object.keys(byPid).sort().forEach(function(pid) {
+      Object.keys(byPid[pid]).forEach(function(w) {
+        var l = byPid[pid][w][byPid[pid][w].length - 1];
+        allFeats.push(ee.Feature(ee.Geometry.Point(where[pid]), {pid: pid, cls: l.cls}));
+        if (l.cls === 1) {
+          var start = RANGES[w] ? RANGES[w][0] : 0;
+          losses.push('pid ' + pid + ' | ' + w + (l.low === 1 ? ' (low confidence)' : '') +
+            ' | app: START=' + start + ', END=' + (RANGES[w] ? RANGES[w][1] : N_POINTS) +
+            ', go to ' + (parseInt(pid, 10) - start + 1));
+          lossFeats.push(ee.Feature(ee.Geometry.Point(where[pid]), {pid: pid}));
+        }
+      });
+    });
+    print('6. LOSS labels to double-check: ' + losses.length, losses);
+
+    var pts = ee.FeatureCollection(allFeats);
+    Map.centerObject(cand, 11);
+    Map.addLayer(pts.filter(ee.Filter.eq('cls', 0)), {color: '1a9850'}, 'Forest');
+    Map.addLayer(pts.filter(ee.Filter.eq('cls', 2)), {color: 'c9a227'}, 'Non-forest');
+    Map.addLayer(ee.FeatureCollection(lossFeats), {color: 'e41a1c'}, 'Loss');
+  });
