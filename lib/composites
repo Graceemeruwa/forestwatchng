@@ -55,11 +55,13 @@ exports.stack = function(aoi, start, end, prefix) {
 };
 
 // Window dictionary for the last N days before a fixed end date.
-exports.last90Window = function() {
-  var end = ee.Date(cfg.LAST90_END);
+exports.last90Window = function(endStr) {
+  // endStr: optional 'YYYY-MM-DD'; default is today (cfg.LAST90_END).
+  endStr = endStr || cfg.LAST90_END;
+  var end = ee.Date(endStr);
   return {
     start: end.advance(-cfg.LAST90_DAYS, 'day'),
     end: end,
-    label: 'last90_to_' + cfg.LAST90_END.replace(/-/g, '')
+    label: 'last90_to_' + endStr.replace(/-/g, '')
   };
 };

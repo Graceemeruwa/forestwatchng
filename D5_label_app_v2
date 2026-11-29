@@ -30,7 +30,7 @@ var CLASSES = [
 
 var base = ee.Image(cfg.ASSET_ROOT + '/comp_' + SITE + '_' + cfg.WINDOWS.baseline.label);
 var recent = ee.Image(cfg.ASSET_ROOT + '/comp_' + SITE + '_' + cfg.WINDOWS.recent.label);
-var last90 = ee.Image(cfg.ASSET_ROOT + '/comp_' + SITE + '_' + comp.last90Window().label);
+var last90 = ee.Image(cfg.ASSET_ROOT + '/comp_' + SITE + '_' + comp.last90Window(cfg.LAST90_STORED).label);
 var loss2025 = ee.Image('UMD/hansen/global_forest_change_2025_v1_13').select('lossyear').unmask(0).eq(25).selfMask();
 
 // Per-band stretch so forest shows as dark green and clearings as pink/brown.

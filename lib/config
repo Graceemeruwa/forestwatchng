@@ -37,6 +37,10 @@ exports.WINDOWS = {
 // To fix a date for a reproducible run, replace with a string, e.g. '2026-11-28'.
 exports.LAST90_END = new Date().toISOString().slice(0, 10);
 exports.LAST90_DAYS = 90;
+// End date of the last-90-days composite already saved as an asset (comp_<site>_last90_to_<date>).
+// Scripts that load that asset (e.g. the labelling app) use this, not today's date.
+// Update it after rerunning D2_D3_composites.
+exports.LAST90_STORED = '2026-11-23';
 
 // Cloud Score+ threshold: keep Sentinel-2 pixels with cs_cdf at or above this.
 exports.CS_THRESHOLD = 0.6;
