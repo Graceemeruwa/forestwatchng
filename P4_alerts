@@ -11,8 +11,11 @@
  *   Lead time: for alerts inside the top 10%, how many days after the map date (1 Jan 2025)
  *   they happened, i.e. how long the area had been flagged before clearing was detected.
  *
+ *   alerts_monthly_<site>.csv: alert area per month since January 2025.
+ *
  * Part 2 - hotspots_<site>.geojson (Drive): recent clearings for the app
- *   Alerts in the last 90 days up to today (cfg.LAST90_END, set automatically), grouped into patches (alerts within 20 m
+ *   Alerts in the last 90 days up to today (cfg.LAST90_END, set automatically) or up to the
+ *   latest alert available for the reserve, whichever is earlier (GFW alerts arrive late), grouped into patches (alerts within 20 m
  *   join the same patch), patches of 0.1 ha or more, with:
  *     area_ha, first/last detected, confidence, inside_reserve, risk class, distance to road and
  *     settlement, likely driver (rule-based, see below) and an urgency score (0-100).
@@ -65,6 +68,13 @@ SITES.forEach(function(site) {
   var risk = ee.Image(cfg.ASSET_ROOT + '/risk_' + site + '_2024');
   var feat = ee.Image(cfg.ASSET_ROOT + '/risk_feat_' + site + '_2024');
   var forest = risk.select('risk').mask().gt(0);
+  // Latest alert over tree cover, at the native 10 m (coarser scales average the codes and
+  // give nonsense dates). The hotspot window ends at today or at the latest alert, whichever
+  // is earlier, because GFW alerts arrive with a delay.
+  var latestDay = day.updateMask(treecover.gte(cfg.TREE_COVER_MIN)).reduceRegion({
+    reducer: ee.Reducer.max(), geometry: aoi, scale: 10, crs: CRS, maxPixels: 1e11, tileScale: 8}).get('day');
+  var siteEnd = ee.Number(ee.Algorithms.If(latestDay, ee.Number(latestDay).add(1).min(DEND), DEND));
+  var siteStart = siteEnd.subtract(cfg.LAST90_DAYS);
 
   // ===== Part 1: replay against alerts =================================================
   if (PART1) {
@@ -100,17 +110,30 @@ SITES.forEach(function(site) {
     var lead = day.subtract(D2025).updateMask(day.gte(D2025).and(forest).and(flags.model10)).rename('lead');
     var leadStats = lead.reduceRegion({reducer: ee.Reducer.percentile([25, 50, 75]), geometry: aoi,
       scale: 10, crs: CRS, maxPixels: 1e11, tileScale: 8});
-    var latest = day.updateMask(forest).reduceRegion({reducer: ee.Reducer.max(), geometry: aoi,
-      scale: 30, crs: CRS, maxPixels: 1e10, tileScale: 4});
     var row = ee.Feature(null, sums).set(leadStats).set(cuts).set({
-      site: site, latest_alert: dateOf(latest.get('day'))});
+      site: site, latest_alert: dateOf(latestDay)});
     Export.table.toDrive({collection: ee.FeatureCollection([row]), description: 'alerts_check_' + site,
       folder: 'forestsight', fileNamePrefix: 'alerts_check_' + site, fileFormat: 'CSV'});
+
+    // Alert area per month since January 2025 (all confidence levels, over tree cover).
+    var nMonths = ee.Date(cfg.LAST90_END).difference(ee.Date('2025-01-01'), 'month').floor().add(1);
+    var monthly = ee.FeatureCollection(ee.List.sequence(0, nMonths.subtract(1)).map(function(i) {
+      var m0 = ee.Date('2025-01-01').advance(i, 'month');
+      var inMonth = day.gte(m0.difference(BASE, 'day').round())
+        .and(day.lt(m0.advance(1, 'month').difference(BASE, 'day').round()))
+        .and(treecover.gte(cfg.TREE_COVER_MIN));
+      var ha = area.updateMask(inMonth).reduceRegion({reducer: ee.Reducer.sum(), geometry: aoi,
+        scale: 10, crs: CRS, maxPixels: 1e11, tileScale: 8}).get('area');
+      return ee.Feature(null, {site: site, month: m0.format('YYYY-MM'), alert_ha: ha});
+    }));
+    Export.table.toDrive({collection: monthly, description: 'alerts_monthly_' + site,
+      folder: 'forestsight', fileNamePrefix: 'alerts_monthly_' + site, fileFormat: 'CSV',
+      selectors: ['site', 'month', 'alert_ha']});
   }
 
   // ===== Part 2: recent hotspots =======================================================
   if (PART2) {
-    var recent = day.gte(DSTART).and(day.lt(DEND)).and(treecover.gte(cfg.TREE_COVER_MIN)).selfMask();
+    var recent = day.gte(siteStart).and(day.lt(siteEnd)).and(treecover.gte(cfg.TREE_COVER_MIN)).selfMask();
     var groups = recent.focalMax(20, 'circle', 'meters').selfMask().rename('g');
     var patches = groups.reduceToVectors({geometry: aoi, crs: CRS, scale: 10, geometryType: 'polygon',
       eightConnected: true, maxPixels: 1e10, tileScale: 8, bestEffort: false});
@@ -141,7 +164,7 @@ SITES.forEach(function(site) {
         ee.Algorithms.If(areaHa.gte(5), 'large clearing', 'small-scale clearing'));
       var rc = ee.Number(ee.Algorithms.If(s.get('rc_max'), s.get('rc_max'), 0));
       var inside = reserve.geometry().contains(g.centroid(10), 10);
-      var recency = ee.Number(30).multiply(ee.Number(1).subtract(DEND.subtract(last).divide(cfg.LAST90_DAYS)))
+      var recency = ee.Number(30).multiply(ee.Number(1).subtract(siteEnd.subtract(last).divide(cfg.LAST90_DAYS)))
         .max(0).min(30);
       var score = ee.Number(ee.List([10, 25, 40]).get(rc.int()))
         .add(recency)
@@ -153,7 +176,8 @@ SITES.forEach(function(site) {
       return ee.Feature(g.simplify(10), {
         site: site, score: score, area_ha: areaHa.multiply(100).round().divide(100),
         first_detected: dateOf(first), last_detected: dateOf(last),
-        status: ee.Algorithms.If(DEND.subtract(first).lte(30), 'new', 'active'),
+        status: ee.Algorithms.If(siteEnd.subtract(first).lte(30), 'new', 'active'),
+        window_end: dateOf(siteEnd.subtract(1)),
         confidence: ee.List(['low', 'low', 'low', 'high', 'highest']).get(c),
         inside_reserve: inside, risk_class: ee.List(['lower', 'top 20%', 'top 10%']).get(rc.int()),
         dist_road_m: ee.Number(s.get('d_road_mean')).round(),
