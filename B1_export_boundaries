@@ -1,0 +1,18 @@
+/**** B1 - Export reserve boundaries for the app (owner: Abiodun) ****
+ * Saves each reserve boundary as a GeoJSON file in the Drive folder 'forestsight':
+ *   boundary_<site>.geojson
+ * Download them and attach them to the chat (or put them in the app's data/<site>/ folder
+ * as boundary.geojson). Run once; click Run on each task in the Tasks tab.
+ */
+var cfg = require('users/forestwatchng/forestwatchng:lib/config');
+var sites = require('users/forestwatchng/forestwatchng:lib/sites');
+
+['omo', 'gambari', 'obahills'].forEach(function(site) {
+  var b = sites.boundary(site).map(function(f) {
+    // Keep only a few fields; simplify to 20 m so the app loads quickly.
+    return ee.Feature(f.geometry().simplify(20), {site: site, name: f.get('NAME'), wdpa_id: f.get('SITE_ID')});
+  });
+  Export.table.toDrive({collection: b, description: 'boundary_' + site, folder: 'forestsight',
+    fileNamePrefix: 'boundary_' + site, fileFormat: 'GeoJSON'});
+});
+print('3 tasks created: open the Tasks tab and click Run on each.');
