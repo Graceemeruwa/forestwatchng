@@ -5,7 +5,8 @@
  *   2. coverage: which of points 0-749 have no usable label
  *   3. labels per labeller and class, skips and low-confidence counts
  *   4. points labelled twice by the same person with different answers (fix these)
- *   5. points labelled by more than one person (should not happen in the split)
+ *   5. points labelled by more than one person: during the loss cross-check these are expected,
+ *      and the agreement between the original label and the checker is printed
  *   6. every LOSS label, with where to find it in the labelling app, for Abiodun to check
  * The map shows all points coloured by class (loss in red).
  *
@@ -16,7 +17,7 @@ var cfg = require('users/forestwatchng/forestwatchng:lib/config');
 
 var SITE = 'omo';
 var N_POINTS = 750;
-var RANGES = {abiodun: [0, 250], Olamilekan: [250, 500], aishat: [500, 750]};   // START, END per labeller
+var RANGES = {abiodun: [0, 250], aishat: [250, 500], Olamilekan: [500, 749]};   // START, END per labeller (as labelled)
 // Files left out: round-2 calibration labels made before the expert session.
 var EXCLUDE = ['labels_v2_train_omo_abiodun_100_129', 'labels_v2_train_omo_aishat_100_129'];
 var NAMES = {0: 'forest', 1: 'loss', 2: 'non-forest', '-1': 'skip'};
@@ -93,7 +94,13 @@ all.map(function(f) {
       }
     });
     print('4. Same person, different answers (fix in the app, then save again): ' + selfConflicts.length, selfConflicts);
-    print('5. Points labelled by more than one person: ' + shared.length, shared);
+    var agree = shared.filter(function(t) {
+      var cls = t.split(' | ').slice(1).map(function(x) { return x.split(': ')[1]; });
+      return cls.every(function(c) { return c === cls[0]; });
+    }).length;
+    print('5. Points labelled by more than one person: ' + shared.length +
+      (shared.length ? ' (same answer: ' + agree + ', different: ' + (shared.length - agree) +
+      '; different answers are dropped from training)' : ''), shared);
 
     // 6. Loss list
     var losses = [], lossFeats = [], allFeats = [];
