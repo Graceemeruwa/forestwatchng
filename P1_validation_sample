@@ -30,7 +30,7 @@ var loss = ee.Image(cfg.ASSET_ROOT + '/loss_' + SITE).unmask(0).gt(0);
 var classes = ee.Image(cfg.ASSET_ROOT + '/classes_' + SITE);
 var forestish = classes.lte(1);                       // mapped forest (incl. loss patches under 0.5 ha)
 var buffer = forestish.and(loss.not())
-  .and(loss.selfMask().distance(ee.Kernel.euclidean(30, 'meters')).unmask(999).lte(30));
+  .and(loss.distance(ee.Kernel.euclidean(40, 'meters')).unmask(999).lte(30));
 var strata = ee.Image(4).where(forestish, 3).where(buffer, 2).where(loss, 1)
   .updateMask(classes.mask()).rename('stratum').toByte().clip(region);
 
