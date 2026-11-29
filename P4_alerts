@@ -12,7 +12,7 @@
  *   they happened, i.e. how long the area had been flagged before clearing was detected.
  *
  * Part 2 - hotspots_<site>.geojson (Drive): recent clearings for the app
- *   Alerts in the last 90 days (to cfg.LAST90_END), grouped into patches (alerts within 20 m
+ *   Alerts in the last 90 days up to today (cfg.LAST90_END, set automatically), grouped into patches (alerts within 20 m
  *   join the same patch), patches of 0.1 ha or more, with:
  *     area_ha, first/last detected, confidence, inside_reserve, risk class, distance to road and
  *     settlement, likely driver (rule-based, see below) and an urgency score (0-100).
@@ -176,4 +176,5 @@ SITES.forEach(function(site) {
     raw.reduceRegion({reducer: ee.Reducer.count().combine(ee.Reducer.minMax(), '', true),
       geometry: sites.aoi(site), scale: 100, maxPixels: 1e9}));
 });
-print('Hotspot window (days since 2014-12-31):', DSTART, 'to', DEND, '(end exclusive)');
+print('Hotspot window: ' + cfg.LAST90_DAYS + ' days up to and including ' + cfg.LAST90_END,
+  '(from', dateOf(DSTART), 'to', dateOf(DEND.subtract(1)), ')');

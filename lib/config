@@ -35,7 +35,9 @@ exports.WINDOWS = {
 
 // The last-90-days window is computed from a fixed end date so that results
 // can be reproduced. Update this date when you rerun the early-warning check.
-exports.LAST90_END = '2026-11-23';
+// End of the 'last 90 days' window: today's date when the script runs (inclusive).
+// To fix a date for a reproducible run, replace with a string, e.g. '2026-11-28'.
+exports.LAST90_END = new Date().toISOString().slice(0, 10);
 exports.LAST90_DAYS = 90;
 
 // Cloud Score+ threshold: keep Sentinel-2 pixels with cs_cdf at or above this.
