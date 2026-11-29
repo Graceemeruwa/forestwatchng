@@ -1,0 +1,168 @@
+/**** P4 - GFW alerts: independent replay check, lead time, and recent hotspots (owner: Abiodun) ****
+ * Uses the GFW integrated deforestation alerts (GLAD-L + GLAD-S2 + RADD, 10 m), a source the
+ * risk model never saw. Earth Engine asset: projects/forma-250/assets/gfw_integrated_alerts/default_latest
+ * Encoding: first digit 2 = low, 3 = high, 4 = highest confidence (several systems agree),
+ * then the number of days since 2014-12-31 (e.g. 33700 = high confidence, 2024-04-08).
+ *
+ * Part 1 - alerts_check_<site>.csv (Drive):
+ *   How much of the alert area in 2025 and in 2026 (to date) fell inside the end-2024 risk map's
+ *   top 10% / top 20%, for the model and for the simple rule ("closest to recent loss"), for all
+ *   alerts and for high-confidence alerts only. 2026 is a second year the model never saw.
+ *   Lead time: for alerts inside the top 10%, how many days after the map date (1 Jan 2025)
+ *   they happened, i.e. how long the area had been flagged before clearing was detected.
+ *
+ * Part 2 - hotspots_<site>.geojson (Drive): recent clearings for the app
+ *   Alerts in the last 90 days (to cfg.LAST90_END), grouped into patches (alerts within 20 m
+ *   join the same patch), patches of 0.1 ha or more, with:
+ *     area_ha, first/last detected, confidence, inside_reserve, risk class, distance to road and
+ *     settlement, likely driver (rule-based, see below) and an urgency score (0-100).
+ *   Likely driver (stated rules, not a trained classifier):
+ *     fire                    a NASA FIRMS fire detection within 1 km, 30 days before to 15 after
+ *     large clearing          no fire, 5 ha or more (often logging or plantation work)
+ *     small-scale clearing    no fire, under 5 ha (often farming; shifting cultivation is the main
+ *                             driver of tree cover loss in Africa)
+ *   Urgency (0-100) = risk (top 10% 40, top 20% 25, else 10) + recency (up to 30, newest first)
+ *                     + size (up to 20, full at 5 ha) + inside the reserve (10).
+ *
+ * Exports only (no map), so the browser stays responsive. Click Run on each task.
+ * Needs: risk_<site>_2024 and risk_feat_<site>_2024 (from R3_export_all), boundary_<site>.
+ */
+var cfg = require('users/forestwatchng/forestwatchng:lib/config');
+var sites = require('users/forestwatchng/forestwatchng:lib/sites');
+
+var SITES = ['omo', 'gambari', 'obahills'];
+var PART1 = true;
+var PART2 = true;
+var MAX_HOTSPOTS = 150;          // per reserve, highest urgency first
+var CRS = 'EPSG:32631';
+
+var ALERTS_ID = 'projects/forma-250/assets/gfw_integrated_alerts/default_latest';
+var info = ee.data.getAsset(ALERTS_ID);
+var raw = (info.type === 'IMAGE_COLLECTION' || info.type === 'ImageCollection')
+  ? ee.ImageCollection(ALERTS_ID).mosaic() : ee.Image(ALERTS_ID);
+raw = raw.select(0).rename('v');
+raw = raw.updateMask(raw.gt(0));
+var conf = raw.divide(10000).floor().rename('conf');      // 2, 3 or 4
+var day = raw.mod(10000).rename('day');                   // days since 2014-12-31
+var BASE = ee.Date('2014-12-31');
+function dayOf(dateStr) { return ee.Date(dateStr).difference(BASE, 'day').round(); }
+function dateOf(d) { return BASE.advance(ee.Number(d), 'day').format('YYYY-MM-dd'); }
+
+var D2025 = dayOf('2025-01-01');
+var D2026 = dayOf('2026-01-01');
+var DEND = dayOf(cfg.LAST90_END).add(1);                 // exclusive
+var DSTART = DEND.subtract(cfg.LAST90_DAYS);
+var treecover = ee.Image('UMD/hansen/global_forest_change_2025_v1_13').select('treecover2000');
+var area = ee.Image.pixelArea().divide(1e4);             // ha
+
+SITES.forEach(function(site) {
+  var aoi = sites.aoi(site);
+  var reserve = sites.boundary(site);
+  var risk = ee.Image(cfg.ASSET_ROOT + '/risk_' + site + '_2024');
+  var feat = ee.Image(cfg.ASSET_ROOT + '/risk_feat_' + site + '_2024');
+  var forest = risk.select('risk').mask().gt(0);
+
+  // ===== Part 1: replay against alerts =================================================
+  if (PART1) {
+    var dl = feat.select('d_loss');
+    var cuts = dl.reduceRegion({reducer: ee.Reducer.percentile([10, 20]), geometry: aoi,
+      scale: 30, crs: CRS, maxPixels: 1e10, tileScale: 4});
+    var cls = risk.select('risk_class');
+    var flags = {
+      model10: cls.eq(2), model20: cls.gte(1),
+      rule10: dl.lte(ee.Number(cuts.get('d_loss_p10'))), rule20: dl.lte(ee.Number(cuts.get('d_loss_p20')))
+    };
+    var periods = {
+      y2025: day.gte(D2025).and(day.lt(D2026)),
+      y2026: day.gte(D2026)
+    };
+    var img = area.updateMask(forest).rename('forest_ha');
+    Object.keys(flags).forEach(function(f) {
+      img = img.addBands(area.updateMask(forest.and(flags[f])).rename(f + '_forest_ha'));
+    });
+    Object.keys(periods).forEach(function(p) {
+      [['all', conf.gte(2)], ['high', conf.gte(3)]].forEach(function(c) {
+        var a = periods[p].and(c[1]).and(forest);
+        var tag = p + '_' + c[0];
+        img = img.addBands(area.updateMask(a).rename(tag + '_alert_ha'));
+        Object.keys(flags).forEach(function(f) {
+          img = img.addBands(area.updateMask(a.and(flags[f])).rename(tag + '_' + f + '_ha'));
+        });
+      });
+    });
+    var sums = img.unmask(0).reduceRegion({reducer: ee.Reducer.sum(), geometry: aoi,
+      scale: 10, crs: CRS, maxPixels: 1e11, tileScale: 8});
+    // Lead time: days from 1 Jan 2025 to each alert inside the model's top 10%.
+    var lead = day.subtract(D2025).updateMask(day.gte(D2025).and(forest).and(flags.model10)).rename('lead');
+    var leadStats = lead.reduceRegion({reducer: ee.Reducer.percentile([25, 50, 75]), geometry: aoi,
+      scale: 10, crs: CRS, maxPixels: 1e11, tileScale: 8});
+    var latest = day.updateMask(forest).reduceRegion({reducer: ee.Reducer.max(), geometry: aoi,
+      scale: 30, crs: CRS, maxPixels: 1e10, tileScale: 4});
+    var row = ee.Feature(null, sums).set(leadStats).set(cuts).set({
+      site: site, latest_alert: dateOf(ee.Number(latest.get('day')))});
+    Export.table.toDrive({collection: ee.FeatureCollection([row]), description: 'alerts_check_' + site,
+      folder: 'forestsight', fileNamePrefix: 'alerts_check_' + site, fileFormat: 'CSV'});
+  }
+
+  // ===== Part 2: recent hotspots =======================================================
+  if (PART2) {
+    var recent = day.gte(DSTART).and(day.lt(DEND)).and(treecover.gte(cfg.TREE_COVER_MIN)).selfMask();
+    var groups = recent.focalMax(20, 'circle', 'meters').selfMask().rename('g');
+    var patches = groups.reduceToVectors({geometry: aoi, crs: CRS, scale: 10, geometryType: 'polygon',
+      eightConnected: true, maxPixels: 1e10, tileScale: 8, bestEffort: false});
+    var alertArea = area.updateMask(recent).rename('alert_ha');
+    patches = alertArea.reduceRegions({collection: patches, reducer: ee.Reducer.sum().setOutputs(['alert_ha']),
+      scale: 10, crs: CRS, tileScale: 8}).filter(ee.Filter.gte('alert_ha', 0.1));
+
+    var stack = day.updateMask(recent).rename('day')
+      .addBands(conf.updateMask(recent).rename('conf'))
+      .addBands(risk.select('risk_class').unmask(0).rename('rc'))
+      .addBands(feat.select(['d_road', 'd_settle']));
+    var firms = ee.ImageCollection('FIRMS').select('T21');
+
+    var hot = patches.map(function(f) {
+      var g = f.geometry();
+      var s = stack.reduceRegion({
+        reducer: ee.Reducer.minMax().combine(ee.Reducer.mean(), '', true),
+        geometry: g, scale: 10, crs: CRS, maxPixels: 1e8, tileScale: 4});
+      var first = ee.Number(s.get('day_min'));
+      var last = ee.Number(s.get('day_max'));
+      var areaHa = ee.Number(f.get('alert_ha'));
+      var fd = BASE.advance(first, 'day');
+      var fire = firms.filterDate(fd.advance(-30, 'day'), fd.advance(15, 'day')).max()
+        .reduceRegion({reducer: ee.Reducer.count(), geometry: g.buffer(1000), scale: 1000, maxPixels: 1e6})
+        .get('T21');
+      fire = ee.Number(ee.Algorithms.If(fire, fire, 0));
+      var driver = ee.Algorithms.If(fire.gt(0), 'fire',
+        ee.Algorithms.If(areaHa.gte(5), 'large clearing', 'small-scale clearing'));
+      var rc = ee.Number(ee.Algorithms.If(s.get('rc_max'), s.get('rc_max'), 0));
+      var inside = reserve.geometry().contains(g.centroid(10), 10);
+      var recency = ee.Number(30).multiply(ee.Number(1).subtract(DEND.subtract(last).divide(cfg.LAST90_DAYS)))
+        .max(0).min(30);
+      var score = ee.Number(ee.List([10, 25, 40]).get(rc.int()))
+        .add(recency)
+        .add(areaHa.divide(5).min(1).multiply(20))
+        .add(ee.Number(ee.Algorithms.If(inside, 10, 0)))
+        .round();
+      var c = ee.Number(ee.Algorithms.If(s.get('conf_max'), s.get('conf_max'), 2)).int();
+      var xy = g.centroid(10).coordinates();
+      return ee.Feature(g.simplify(10), {
+        site: site, score: score, area_ha: areaHa.multiply(100).round().divide(100),
+        first_detected: dateOf(first), last_detected: dateOf(last),
+        status: ee.Algorithms.If(DEND.subtract(first).lte(30), 'new', 'active'),
+        confidence: ee.List(['low', 'low', 'low', 'high', 'highest']).get(c),
+        inside_reserve: inside, risk_class: ee.List(['lower', 'top 20%', 'top 10%']).get(rc.int()),
+        dist_road_m: ee.Number(s.get('d_road_mean')).round(),
+        dist_settlement_m: ee.Number(s.get('d_settle_mean')).round(),
+        fire_detections: fire, driver: driver,
+        lon: ee.Number(xy.get(0)), lat: ee.Number(xy.get(1))
+      });
+    }).sort('score', false).limit(MAX_HOTSPOTS);
+
+    Export.table.toDrive({collection: hot, description: 'hotspots_' + site, folder: 'forestsight',
+      fileNamePrefix: 'hotspots_' + site, fileFormat: 'GeoJSON'});
+  }
+});
+
+print('Alerts asset type: ' + info.type + '. Tasks created: open the Tasks tab and click Run on each.');
+print('Hotspot window (days since 2014-12-31):', DSTART, 'to', DEND, '(end exclusive)');
