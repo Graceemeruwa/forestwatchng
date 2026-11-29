@@ -40,13 +40,17 @@ var ALERTS_ID = 'projects/forma-250/assets/gfw_integrated_alerts/default_latest'
 var info = ee.data.getAsset(ALERTS_ID);
 var raw = (info.type === 'IMAGE_COLLECTION' || info.type === 'ImageCollection')
   ? ee.ImageCollection(ALERTS_ID).mosaic() : ee.Image(ALERTS_ID);
+var rawBands = raw.bandNames();
 raw = raw.select(0).rename('v');
 raw = raw.updateMask(raw.gt(0));
 var conf = raw.divide(10000).floor().rename('conf');      // 2, 3 or 4
 var day = raw.mod(10000).rename('day');                   // days since 2014-12-31
 var BASE = ee.Date('2014-12-31');
 function dayOf(dateStr) { return ee.Date(dateStr).difference(BASE, 'day').round(); }
-function dateOf(d) { return BASE.advance(ee.Number(d), 'day').format('YYYY-MM-dd'); }
+function dateOf(d) {
+  // 'none' when there is no alert (a null day would stop the export).
+  return ee.Algorithms.If(d, BASE.advance(ee.Number(d), 'day').format('YYYY-MM-dd'), 'none');
+}
 
 var D2025 = dayOf('2025-01-01');
 var D2026 = dayOf('2026-01-01');
@@ -99,7 +103,7 @@ SITES.forEach(function(site) {
     var latest = day.updateMask(forest).reduceRegion({reducer: ee.Reducer.max(), geometry: aoi,
       scale: 30, crs: CRS, maxPixels: 1e10, tileScale: 4});
     var row = ee.Feature(null, sums).set(leadStats).set(cuts).set({
-      site: site, latest_alert: dateOf(ee.Number(latest.get('day')))});
+      site: site, latest_alert: dateOf(latest.get('day'))});
     Export.table.toDrive({collection: ee.FeatureCollection([row]), description: 'alerts_check_' + site,
       folder: 'forestsight', fileNamePrefix: 'alerts_check_' + site, fileFormat: 'CSV'});
   }
@@ -165,4 +169,11 @@ SITES.forEach(function(site) {
 });
 
 print('Alerts asset type: ' + info.type + '. Tasks created: open the Tasks tab and click Run on each.');
+// Quick check (coarse, 100 m): are there alerts over each reserve, and what do the values look like?
+print('Alerts asset bands', rawBands);
+SITES.forEach(function(site) {
+  print(site + ': alert pixels (100 m check) and value range',
+    raw.reduceRegion({reducer: ee.Reducer.count().combine(ee.Reducer.minMax(), '', true),
+      geometry: sites.aoi(site), scale: 100, maxPixels: 1e9}));
+});
 print('Hotspot window (days since 2014-12-31):', DSTART, 'to', DEND, '(end exclusive)');
