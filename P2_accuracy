@@ -1,0 +1,143 @@
+/**** P2 - Accuracy and error-adjusted loss area (owner: Abiodun) ****
+ * Combines the blind validation labels (labels_v2_validate_<site>_...) with the strata from
+ * P1_validation_sample, and reports, with 95% confidence intervals:
+ *   - overall accuracy
+ *   - user's accuracy (of what the map calls X, how much is X) and producer's accuracy
+ *     (of what is really X, how much the map found) for forest, loss and non-forest
+ *   - loss F1
+ *   - error-adjusted area of forest loss (and of the other classes)
+ * Method: stratified estimators for a sample whose strata differ from the map classes
+ * (Olofsson et al. 2014; Stehman 2014, "Estimating area and map accuracy for stratified random
+ * sampling when the strata are different from the map classes", IJRS 35: 4923-4939).
+ *
+ * Map class of each stratum: 1 loss -> loss; 2 buffer and 3 stable forest -> forest;
+ * 4 non-forest -> non-forest. Points labelled "skip" are left out; low-confidence labels count.
+ * Output: accuracy_<site>.csv in the Drive folder 'forestsight' (EXPORT = true), for the app.
+ */
+var cfg = require('users/forestwatchng/forestwatchng:lib/config');
+
+var SITE = 'omo';
+var EXPORT = false;
+// Stratum areas in ha, from strata_<site>.csv (P1_validation_sample).
+var AREAS = {omo: {1: 3481.1653, 2: 3527.9895, 3: 98402.0186, 4: 26496.3550}};
+var MAP_CLASS = {1: 1, 2: 0, 3: 0, 4: 2};          // stratum -> map class (0 forest, 1 loss, 2 non-forest)
+var NAMES = ['forest', 'loss', 'non-forest'];
+var Z = 1.96;
+
+var ids = (ee.data.listAssets(cfg.ASSET_ROOT).assets || []).map(function(a) { return a.id || a.name; })
+  .filter(function(id) { return id.indexOf('/labels_v2_validate_' + SITE + '_') !== -1; });
+print('Validation label files', ids);
+
+var labels = ee.FeatureCollection(ids.map(function(id) { return ee.FeatureCollection(id); })).flatten();
+var pts = ee.FeatureCollection(cfg.ASSET_ROOT + '/valpts_' + SITE);
+var joined = ee.Join.saveFirst('lab').apply(pts, labels, ee.Filter.equals({leftField: 'pid', rightField: 'pid'}));
+
+joined.map(function(f) {
+  var lab = ee.Feature(f.get('lab'));
+  return f.set({ref: lab.get('class'), who: lab.get('labeller')});
+}).reduceColumns(ee.Reducer.toList(3), ['pid', 'stratum', 'ref']).get('list').evaluate(function(rows, err) {
+  if (err) { print('Error', err); return; }
+  var A = AREAS[SITE];
+  var total = 0;
+  Object.keys(A).forEach(function(h) { total += A[h]; });
+  var strata = Object.keys(A).map(function(h) { return parseInt(h, 10); });
+
+  // Units per stratum: [map, ref]
+  var units = {};
+  strata.forEach(function(h) { units[h] = []; });
+  var skipped = 0;
+  rows.forEach(function(r) {
+    if (r[2] === null || r[2] === undefined || r[2] === -1) { skipped++; return; }
+    units[r[1]].push([MAP_CLASS[r[1]], r[2]]);
+  });
+  var nTotal = 0;
+  strata.forEach(function(h) { nTotal += units[h].length; });
+  print('Points used: ' + nTotal + ' (skipped or not yet labelled: ' + (250 - nTotal) + ')',
+    strata.map(function(h) { return 'stratum ' + h + ': ' + units[h].length; }).join(', '));
+
+  // Stratified estimate of a total proportion: sum_h W_h * mean_h(y), with its variance.
+  function propEst(yFn) {
+    var est = 0, v = 0;
+    strata.forEach(function(h) {
+      var u = units[h], n = u.length;
+      if (n === 0) { return; }
+      var W = A[h] / total;
+      var ys = u.map(yFn), m = ys.reduce(function(a, b) { return a + b; }, 0) / n;
+      var s2 = n > 1 ? ys.reduce(function(a, y) { return a + (y - m) * (y - m); }, 0) / (n - 1) : 0;
+      est += W * m;
+      v += W * W * s2 / n;
+    });
+    return {est: est, se: Math.sqrt(v)};
+  }
+  // Ratio estimator R = Y/X (Stehman 2014, eq. 27-28).
+  function ratioEst(yFn, xFn) {
+    var Y = 0, X = 0;
+    strata.forEach(function(h) {
+      var u = units[h], n = u.length;
+      if (n === 0) { return; }
+      var W = A[h] / total;
+      Y += W * u.map(yFn).reduce(function(a, b) { return a + b; }, 0) / n;
+      X += W * u.map(xFn).reduce(function(a, b) { return a + b; }, 0) / n;
+    });
+    if (X === 0) { return {est: null, se: null}; }
+    var R = Y / X, v = 0;
+    strata.forEach(function(h) {
+      var u = units[h], n = u.length;
+      if (n < 2) { return; }
+      var W = A[h] / total;
+      var ys = u.map(yFn), xs = u.map(xFn);
+      var my = ys.reduce(function(a, b) { return a + b; }, 0) / n;
+      var mx = xs.reduce(function(a, b) { return a + b; }, 0) / n;
+      var sy = 0, sx = 0, sxy = 0;
+      for (var i = 0; i < n; i++) {
+        sy += (ys[i] - my) * (ys[i] - my); sx += (xs[i] - mx) * (xs[i] - mx); sxy += (ys[i] - my) * (xs[i] - mx);
+      }
+      sy /= (n - 1); sx /= (n - 1); sxy /= (n - 1);
+      v += W * W * (sy + R * R * sx - 2 * R * sxy) / n;
+    });
+    return {est: R, se: Math.sqrt(v / (X * X))};
+  }
+  function pct(e) { return e.est === null ? 'n/a' : (100 * e.est).toFixed(1) + '% (+/- ' + (100 * Z * e.se).toFixed(1) + ')'; }
+
+  var out = {site: SITE, n: nTotal, total_area_ha: total};
+  var oa = propEst(function(u) { return u[0] === u[1] ? 1 : 0; });
+  print('Overall accuracy: ' + pct(oa));
+  out.overall = oa.est; out.overall_ci = Z * oa.se;
+
+  var lines = [];
+  [0, 1, 2].forEach(function(k) {
+    var ua = ratioEst(function(u) { return u[0] === k && u[1] === k ? 1 : 0; }, function(u) { return u[0] === k ? 1 : 0; });
+    var pa = ratioEst(function(u) { return u[0] === k && u[1] === k ? 1 : 0; }, function(u) { return u[1] === k ? 1 : 0; });
+    var ar = propEst(function(u) { return u[1] === k ? 1 : 0; });
+    var mapped = 0;
+    strata.forEach(function(h) { if (MAP_CLASS[h] === k) { mapped += A[h]; } });
+    lines.push(NAMES[k] + ': user\'s ' + pct(ua) + ' | producer\'s ' + pct(pa) +
+      ' | area ' + Math.round(ar.est * total) + ' ha (+/- ' + Math.round(Z * ar.se * total) + ') vs mapped ' + Math.round(mapped) + ' ha');
+    out[NAMES[k] + '_users'] = ua.est; out[NAMES[k] + '_users_ci'] = ua.se === null ? null : Z * ua.se;
+    out[NAMES[k] + '_producers'] = pa.est; out[NAMES[k] + '_producers_ci'] = pa.se === null ? null : Z * pa.se;
+    out[NAMES[k] + '_area_ha'] = ar.est * total; out[NAMES[k] + '_area_ci_ha'] = Z * ar.se * total;
+    out[NAMES[k] + '_mapped_ha'] = mapped;
+    if (k === 1 && ua.est !== null && pa.est !== null) {
+      out.loss_f1 = 2 * ua.est * pa.est / (ua.est + pa.est);
+    }
+  });
+  print(lines.join('\n'));
+  print('Loss F1: ' + (out.loss_f1 === undefined ? 'n/a' : out.loss_f1.toFixed(2)));
+
+  // Sample confusion matrix (counts) by map class (rows) and reference (columns).
+  var cm = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
+  strata.forEach(function(h) { units[h].forEach(function(u) { cm[u[0]][u[1]]++; }); });
+  print('Sample counts (rows = map: forest, loss, non-forest; columns = reference)', cm);
+  // Reference class per stratum (shows where missed loss sits, e.g. in the buffer)
+  print('Reference labels per stratum', strata.map(function(h) {
+    var c = [0, 0, 0];
+    units[h].forEach(function(u) { c[u[1]]++; });
+    return 'stratum ' + h + ': forest ' + c[0] + ', loss ' + c[1] + ', non-forest ' + c[2];
+  }));
+
+  if (EXPORT) {
+    Export.table.toDrive({collection: ee.FeatureCollection([ee.Feature(null, out)]),
+      description: 'accuracy_' + SITE, folder: 'forestsight', fileNamePrefix: 'accuracy_' + SITE, fileFormat: 'CSV'});
+    print('Task created: run accuracy_' + SITE + ' in the Tasks tab.');
+  }
+});

@@ -98,7 +98,8 @@ Random patrols would catch about 10% and 20%. Oba Hills lost too little forest i
 
 **Validation of the change map** (in progress; `P1_validation_sample`)
 - Stratified random sample, labelled blind (the labelling app hides the map and Hansen in validate mode), following **Olofsson et al. (2014)**: 75 mapped loss, 50 buffer (mapped forest within 30 m of mapped loss, where missed loss hides), 75 stable forest, 50 non-forest.
-- Will report: overall, user's and producer's accuracy, loss F1, and error-adjusted loss area with a 95% confidence interval.
+- Stratum areas (ha): mapped loss 3,481; buffer 3,528; stable forest 98,402; non-forest 26,496 (total 131,908).
+- Will report (`P2_accuracy`): overall, user's and producer's accuracy, loss F1, and error-adjusted areas with 95% confidence intervals, using stratified estimators for strata that differ from map classes (Stehman 2014), since the buffer stratum splits the mapped forest class.
 
 ## 6. Prioritisation
 
@@ -125,6 +126,7 @@ Random patrols would catch about 10% and 20%. Oba Hills lost too little forest i
 
 - Hansen, M.C. et al. (2013). High-resolution global maps of 21st-century forest cover change. *Science* 342, 850-853. Data: Global Forest Change v1.13.
 - Olofsson, P. et al. (2014). Good practices for estimating area and assessing accuracy of land change. *Remote Sensing of Environment* 148, 42-57.
+- Stehman, S.V. (2014). Estimating area and map accuracy for stratified random sampling when the strata are different from the map classes. *International Journal of Remote Sensing* 35, 4923-4939.
 - Roberts, D.R. et al. (2017). Cross-validation strategies for data with temporal, spatial, hierarchical, or phylogenetic structure. *Ecography* 40, 913-929.
 - Meijer, J.R. et al. (2018). Global patterns of current and future road infrastructure. *Environmental Research Letters* 13, 064006 (GRIP4).
 - GFW integrated deforestation alerts (GLAD-L, GLAD-S2, RADD); NASA FIRMS active fires; JRC GHSL; SRTM; Sentinel-1 and Sentinel-2 (Copernicus); Cloud Score+ (Google).
