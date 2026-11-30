@@ -19,11 +19,15 @@
  *   join the same patch), patches of 0.1 ha or more, with:
  *     area_ha, first/last detected, confidence, inside_reserve, risk class, distance to road and
  *     settlement, likely driver (rule-based, see below) and an urgency score (0-100).
- *   Likely driver (stated rules, not a trained classifier):
+ *   Likely driver (in this order; not a trained classifier):
  *     fire                    a NASA FIRMS fire detection within 1 km, 30 days before to 15 after
- *     large clearing          no fire, 5 ha or more (often logging or plantation work)
- *     small-scale clearing    no fire, under 5 ha (often farming; shifting cultivation is the main
- *                             driver of tree cover loss in Africa)
+ *     road or track           long, thin patch (compactness 4*pi*A/P^2 under 0.2, 0.3 ha or more)
+ *     settlement expansion    within 300 m of built-up land (GHSL 2020)
+ *     otherwise               the dominant driver of the surrounding 1 km cell from the WRI / Google
+ *                             DeepMind drivers of forest loss map (2001-2025, v1.3; 7 classes) with its
+ *                             probability: permanent agriculture, hard commodities, shifting cultivation,
+ *                             logging, wildfire, settlements and infrastructure, other natural disturbance
+ *   Each clearing also records driver_source, wri_driver, wri_prob and size_class.
  *   Urgency (0-100) = risk (top 10% 40, top 20% 25, else 10) + recency (up to 30, newest first)
  *                     + size (up to 20, full at 5 ha) + inside the reserve (10).
  *
@@ -159,6 +163,10 @@ SITES.forEach(function(site) {
       .addBands(risk.select('risk_class').unmask(0).rename('rc'))
       .addBands(distances(aoi));
     var firms = ee.ImageCollection('FIRMS').select('T21');
+    // WRI / Google DeepMind dominant driver of tree cover loss, 1 km, 2001-2025 (v1.3), with class probabilities.
+    var wri = ee.Image('projects/landandcarbon/assets/wri_gdm_drivers_forest_loss_1km/v1_3_2001_2025');
+    var WRI_NAMES = ee.List(['', 'permanent agriculture', 'hard commodities (mining, energy)', 'shifting cultivation',
+      'logging', 'wildfire', 'settlements and infrastructure', 'other natural disturbance']);
 
     var hot = patches.map(function(f) {
       var g = f.geometry();
@@ -173,8 +181,23 @@ SITES.forEach(function(site) {
         .reduceRegion({reducer: ee.Reducer.count(), geometry: g.buffer(1000), scale: 1000, maxPixels: 1e6})
         .get('T21');
       fire = ee.Number(ee.Algorithms.If(fire, fire, 0));
+      // Shape: compactness 4*pi*area/perimeter^2 (1 = round, low = long and thin).
+      var compact = ee.Number(4 * Math.PI).multiply(g.area(1)).divide(g.perimeter(1).pow(2));
+      var dSettle = ee.Number(ee.Algorithms.If(s.get('d_settle_mean'), s.get('d_settle_mean'), 99999));
+      var w = wri.reduceRegion({reducer: ee.Reducer.first(), geometry: g.centroid(10), scale: 1000, maxPixels: 1e6});
+      var wCls = ee.Number(ee.Algorithms.If(w.get('classification'), w.get('classification'), 0)).int();
+      var wProb = ee.Number(ee.Algorithms.If(wCls.gt(0),
+        ee.Number(w.get(ee.String('probability_').cat(wCls.format('%d')))).multiply(0.004), 0));
+      var wName = ee.String(WRI_NAMES.get(wCls));
+      // Likely driver: specific local evidence first, then the WRI/DeepMind 1 km driver.
       var driver = ee.Algorithms.If(fire.gt(0), 'fire',
-        ee.Algorithms.If(areaHa.gte(5), 'large clearing', 'small-scale clearing'));
+        ee.Algorithms.If(compact.lt(0.2).and(areaHa.gte(0.3)), 'road or track',
+          ee.Algorithms.If(dSettle.lt(300), 'settlement expansion',
+            ee.Algorithms.If(wCls.gt(0), wName, ee.Algorithms.If(areaHa.gte(5), 'large clearing', 'small-scale clearing')))));
+      var source = ee.Algorithms.If(fire.gt(0), 'rule: NASA FIRMS fire within 1 km',
+        ee.Algorithms.If(compact.lt(0.2).and(areaHa.gte(0.3)), 'rule: long, thin patch',
+          ee.Algorithms.If(dSettle.lt(300), 'rule: within 300 m of built-up land',
+            ee.Algorithms.If(wCls.gt(0), 'WRI/Google DeepMind drivers 1 km (2001-2025)', 'rule: size'))));
       var rc = ee.Number(ee.Algorithms.If(s.get('rc_max'), s.get('rc_max'), 0));
       var inside = reserve.geometry().contains(g.centroid(10), 10);
       var recency = ee.Number(30).multiply(ee.Number(1).subtract(siteEnd.subtract(last).divide(cfg.LAST90_DAYS)))
@@ -195,7 +218,10 @@ SITES.forEach(function(site) {
         inside_reserve: inside, risk_class: ee.List(['lower', 'top 20%', 'top 10%']).get(rc.int()),
         dist_road_m: ee.Algorithms.If(s.get('d_road_mean'), ee.Number(s.get('d_road_mean')).round(), null),
         dist_settlement_m: ee.Algorithms.If(s.get('d_settle_mean'), ee.Number(s.get('d_settle_mean')).round(), null),
-        fire_detections: fire, driver: driver,
+        fire_detections: fire, driver: driver, driver_source: source,
+        compactness: compact.multiply(100).round().divide(100),
+        wri_driver: ee.Algorithms.If(wCls.gt(0), wName, 'none'), wri_prob: wProb.multiply(100).round(),
+        size_class: ee.Algorithms.If(areaHa.gte(5), 'large (5 ha or more)', 'small (under 5 ha)'),
         lon: ee.Number(xy.get(0)), lat: ee.Number(xy.get(1))
       });
     }).sort('score', false).limit(MAX_HOTSPOTS);

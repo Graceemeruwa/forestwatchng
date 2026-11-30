@@ -106,7 +106,7 @@ Random patrols would catch about 10% and 20%. Oba Hills lost too little forest i
 **Patrol cells** (`tools/build_risk_data.py`): about 1 km x 1 km cells, ranked by hectares of top-10% forest, then mean risk.
 
 **Clearings to check** (`P4_alerts`): GFW alerts in the last 90 days up to the latest available alert, grouped into patches (alerts within 20 m join), patches of 0.1 ha or more.
-- **Likely driver (stated rules)**: fire = a NASA FIRMS detection within 1 km, 30 days before to 15 days after; large clearing = 5 ha or more; small-scale clearing = under 5 ha (often farming).
+- **Likely driver**, in this order: fire = a NASA FIRMS detection within 1 km, 30 days before to 15 days after; road or track = long, thin patch (compactness 4πA/P² under 0.2, 0.3 ha or more); settlement expansion = within 300 m of built-up land (GHSL 2020); otherwise the dominant driver of the surrounding 1 km cell in the WRI / Google DeepMind Global Drivers of Forest Loss map (2001-2025, v1.3; 7 classes, with probability). Limits: the 1 km map gives the dominant driver of the area, not the patch, and does not separate natural forest from plantations. A trained driver classifier needs 50-100 interpreted clearings per class; planned from ranger feedback.
 - **Urgency (0-100)**: risk class (top 10% = 40, top 20% = 25, else 10) + recency (up to 30) + size (up to 20, full at 5 ha) + inside the reserve (10). **To be confirmed by the team / forestry expert** (the plan's original weights also included growth, carbon, distance and confidence).
 
 ## 7. Known limits
@@ -126,6 +126,7 @@ Random patrols would catch about 10% and 20%. Oba Hills lost too little forest i
 
 - Hansen, M.C. et al. (2013). High-resolution global maps of 21st-century forest cover change. *Science* 342, 850-853. Data: Global Forest Change v1.13.
 - Olofsson, P. et al. (2014). Good practices for estimating area and assessing accuracy of land change. *Remote Sensing of Environment* 148, 42-57.
+- Sims, M. et al. (2025). Global drivers of forest loss at 1 km resolution. *Environmental Research Letters* 20, 074027 (WRI / Google DeepMind drivers map).
 - Stehman, S.V. (2014). Estimating area and map accuracy for stratified random sampling when the strata are different from the map classes. *International Journal of Remote Sensing* 35, 4923-4939.
 - Roberts, D.R. et al. (2017). Cross-validation strategies for data with temporal, spatial, hierarchical, or phylogenetic structure. *Ecography* 40, 913-929.
 - Meijer, J.R. et al. (2018). Global patterns of current and future road infrastructure. *Environmental Research Letters* 13, 064006 (GRIP4).
