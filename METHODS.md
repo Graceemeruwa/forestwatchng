@@ -126,7 +126,7 @@ Random patrols would catch about 10% and 20%. Oba Hills lost too little forest i
 
 - Hansen, M.C. et al. (2013). High-resolution global maps of 21st-century forest cover change. *Science* 342, 850-853. Data: Global Forest Change v1.13.
 - Olofsson, P. et al. (2014). Good practices for estimating area and assessing accuracy of land change. *Remote Sensing of Environment* 148, 42-57.
-- Sims, M. et al. (2025). Global drivers of forest loss at 1 km resolution. *Environmental Research Letters* 20, 074027 (WRI / Google DeepMind drivers map).
+- WRI and Google DeepMind (2025). Global drivers of forest loss at 1 km resolution. *Environmental Research Letters* 20(7), 074027. doi:10.1088/1748-9326/add606. Data v1.3 (2001-2025) in Earth Engine.
 - Stehman, S.V. (2014). Estimating area and map accuracy for stratified random sampling when the strata are different from the map classes. *International Journal of Remote Sensing* 35, 4923-4939.
 - Roberts, D.R. et al. (2017). Cross-validation strategies for data with temporal, spatial, hierarchical, or phylogenetic structure. *Ecography* 40, 913-929.
 - Meijer, J.R. et al. (2018). Global patterns of current and future road infrastructure. *Environmental Research Letters* 13, 064006 (GRIP4).
