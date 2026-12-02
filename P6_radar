@@ -23,11 +23,21 @@
  *   radar_hotspots_<site>.geojson clearings first detected in the last 3 months, with likely driver,
  *                                 urgency and coordinates (same rules as P4_alerts)
  * Exports only. Click Run on each task. The Omo tasks are the heaviest (20-40 minutes).
+ * Order: run with ASSET (and MAP_TO_DRIVE, CHECK) first; when radar_<site> exists, set only HOTSPOTS
+ * to true and run again.
  */
 var cfg = require('users/forestwatchng/forestwatchng:lib/config');
 var sites = require('users/forestwatchng/forestwatchng:lib/sites');
 
 var SITES = ['omo', 'gambari', 'obahills'];
+// Which tasks to create. The recent-clearings step is heavy if it recomputes the detection, so it
+// reads the saved detection asset radar_<site> instead: run ASSET first, wait for it, then HOTSPOTS.
+var PARTS = {
+  MAP_TO_DRIVE: true,      // radar_month_<site>.tif in Drive (for the app)
+  ASSET: true,             // radar_<site> asset (needed by HOTSPOTS)
+  CHECK: true,             // radar_check_<site>.csv
+  HOTSPOTS: false          // radar_hotspots_<site>.geojson, from the radar_<site> asset
+};
 var THRESHOLD = -2.0;                       // dB, used for the map and hotspots
 var SWEEP = [-1.5, -2.0, -2.5, -3.0];       // checked in radar_check_<site>.csv
 var RECENT_MONTHS = 3;
@@ -104,11 +114,18 @@ SITES.forEach(function(site) {
 
   // ---- 1. Detection map at the chosen threshold ----
   var det = detect(THRESHOLD);
-  Export.image.toDrive({image: det, description: 'radar_month_' + site, folder: 'forestsight',
-    fileNamePrefix: 'radar_month_' + site, region: aoi, crs: CRS, scale: SCALE, maxPixels: 1e10});
+  if (PARTS.MAP_TO_DRIVE) {
+    Export.image.toDrive({image: det, description: 'radar_month_' + site, folder: 'forestsight',
+      fileNamePrefix: 'radar_month_' + site, region: aoi, crs: CRS, scale: SCALE, maxPixels: 1e10});
+  }
+  if (PARTS.ASSET) {
+    Export.image.toAsset({image: det, description: 'radar_' + site, assetId: cfg.ASSET_ROOT + '/radar_' + site,
+      region: aoi, crs: CRS, scale: SCALE, maxPixels: 1e10});
+  }
 
   // ---- 2. Checks: thresholds against Hansen 2025, and against GFW alerts ----
   var hansen25 = forest24.and(lossyear.eq(25));
+  if (PARTS.CHECK) {
   var rows = ee.FeatureCollection(SWEEP.map(function(T) {
     var d = detect(T).select('month');
     var r25 = d.gte(1).and(d.lte(12));                                // detected in 2025
@@ -133,6 +150,9 @@ SITES.forEach(function(site) {
   }));
   Export.table.toDrive({collection: rows, description: 'radar_check_' + site, folder: 'forestsight',
     fileNamePrefix: 'radar_check_' + site, fileFormat: 'CSV'});
+  }
+  if (!PARTS.HOTSPOTS) { return; }
+  det = ee.Image(cfg.ASSET_ROOT + '/radar_' + site);                // saved detection (run ASSET first)
 
   // ---- 3. Recent clearings (last RECENT_MONTHS months), same driver and urgency rules as P4 ----
   var K = N.subtract(12);                                             // newest month index
@@ -212,4 +232,4 @@ SITES.forEach(function(site) {
 });
 
 print('Months: January 2024 to ' + cfg.LAST90_END.slice(0, 7) + ' (detections from January 2025). ' +
-      'Threshold ' + THRESHOLD + ' dB. Tasks created: click Run on each (9 tasks).');
+      'Threshold ' + THRESHOLD + ' dB. Tasks created: click Run on each.');
