@@ -72,6 +72,7 @@ Scripts: `R1_risk_inputs`, `R2_risk_model`, `R3_export_all`.
 - **Model**: Random Forest, 150 trees, minimum leaf 5, seed 42, probability output. Trained on a 1:3 balanced sample, so the score ranks risk; it is not a probability. Maps show the top 10% and top 20% of forest.
 - **One model per reserve.** The Omo model did not transfer to Gambari (AUC 0.59, no better than the simple rule), so each reserve is trained on its own history. No hand labels are needed, so any reserve can be run.
 - **Simple rule for comparison**: "the forest closest to recent loss".
+- **Names in the app and pitch**: *red zone* = the riskiest 10% of forest (top 10%); *amber zone* = the next 10%; together they are the top 20%. *Patrol areas* = the ~1 km cells.
 
 **Tests** (AUC: 0.5 = coin flip, 1 = perfect ranking)
 
