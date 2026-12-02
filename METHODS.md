@@ -49,6 +49,18 @@ source for the technical slide and the report. Scripts are in this repository; r
 
 **Not yet reported**: map area. The raw mapped loss (3,706 ha inside Omo) is not an estimate; see section 5.
 
+## 3b. Detection: monthly radar (all reserves)
+
+Script: `P6_radar`. Purpose: detect clearing every month, in all weather, from January 2025 to now (optical images and GFW alerts leave gaps).
+
+- Sentinel-1 GRD, IW mode, VH backscatter (dB), all passes; monthly median, 30 m mean to reduce speckle.
+- Change = month minus the same month a year earlier, minus that month's median change over stable forest (removes seasons and reserve-wide wetness).
+- Flag when the change is below **-2.0 dB** (checked against -1.5, -2.5 and -3.0 dB in `radar_check_<site>.csv`); **confirmed** when flagged two months running (detection month = the first); a flag in the newest month alone is **provisional**.
+- Only forest at the end of 2024; patches of 0.5 ha or more (20 m grid).
+- Checks: agreement with Hansen 2025 loss (both directions, 60 m tolerance) and with GFW alerts (share found; days radar came before or after the first alert).
+- Recent clearings (last 3 months) get the same driver and urgency rules as the GFW-based clearings.
+- Limits: a simple threshold detector, not validated with its own sample; radar responds to moisture and terrain, which the normalisation reduces but does not remove.
+
 ## 4. Risk model ("where is clearing likely next")
 
 Scripts: `R1_risk_inputs`, `R2_risk_model`, `R3_export_all`.
@@ -114,7 +126,7 @@ Random patrols would catch about 10% and 20%. Oba Hills lost too little forest i
 - Hansen loss includes plantation harvest (Omo has teak and gmelina); part of the "loss" the risk model learns is planned harvesting.
 - Roads (GRIP4, about 2018) miss most forest tracks; settlements are fixed at 2020.
 - One labeller per training point.
-- The change model compares two dry seasons once a year; month-by-month detection and the last-90-days radar detection are not built yet.
+- The optical change model compares two dry seasons once a year; the monthly radar detector is a simple threshold method without its own validation sample.
 - GFW alerts in Earth Engine stop in March 2026 for these reserves.
 
 ## 8. Considered and not used

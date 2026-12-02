@@ -32,6 +32,7 @@ This repository mirrors the Earth Engine Code Editor repository
 | R3 | `R3_export_all` | Abiodun | all risk exports for every reserve (skips existing assets) |
 | B1 | `B1_export_boundaries` | Abiodun | `boundary_<site>.geojson` in Drive, for the app |
 | P5 | `P5_replay_monthly` | Abiodun | `replay_monthly_<site>.csv`, `alerts_month_<site>.tif` (month-by-month replay) |
+| P6 | `P6_radar` | Abiodun | own Sentinel-1 detection: `radar_month_<site>.tif`, `radar_check_<site>.csv`, `radar_hotspots_<site>.geojson` |
 | P4 | `P4_alerts` | Abiodun | `alerts_check_<site>.csv` (replay vs GFW alerts, lead time), `hotspots_<site>.geojson` (recent clearings, drivers, urgency) |
 
 Run each script for `SITE = 'omo'` first, then `'gambari'`. Start the export tasks

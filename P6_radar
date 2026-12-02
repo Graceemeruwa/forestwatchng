@@ -1,0 +1,215 @@
+/**** P6 - Our own all-weather detection: Sentinel-1 radar, month by month (owner: Abiodun) ****
+ * Optical images miss most of the wet season (clouds), and GFW alerts in Earth Engine stop in
+ * March 2026 for our reserves (and barely cover Oba Hills). Sentinel-1 radar sees through
+ * clouds, so this script detects clearing every month from January 2025 to now.
+ *
+ * Method (a simple, stated change detector, not a trained model):
+ *   1. Monthly median Sentinel-1 VH backscatter (dB, IW mode, all passes), lightly smoothed
+ *      (30 m mean) to reduce speckle.
+ *   2. Change = this month minus the SAME month one year earlier (removes the seasons), minus the
+ *      median change over stable forest that month (removes reserve-wide wetness effects).
+ *   3. A pixel is flagged when the change is below THRESHOLD dB (clearing lowers VH backscatter).
+ *   4. Confirmed when flagged in two consecutive months; the detection month is the first of the
+ *      two. A flag in the newest month alone is kept as "provisional".
+ *   5. Only forest at the end of 2024; patches of 0.5 ha or more (national definition).
+ *
+ * Outputs (Drive folder 'forestsight'; one set per reserve):
+ *   radar_month_<site>.tif        band 'month': first detection month (1 = Jan 2025, 2 = Feb ...,
+ *                                 0 = none); band 'provisional': 1 = seen in the newest month only
+ *   radar_check_<site>.csv        for thresholds -1.5 / -2 / -2.5 / -3 dB: 2025 detections against
+ *                                 Hansen 2025 loss (agreement both ways), and against GFW alerts:
+ *                                 share of alert area also detected, and how many days radar came
+ *                                 before (+) or after (-) the first GFW alert (only where alerts exist)
+ *   radar_hotspots_<site>.geojson clearings first detected in the last 3 months, with likely driver,
+ *                                 urgency and coordinates (same rules as P4_alerts)
+ * Exports only. Click Run on each task. The Omo tasks are the heaviest (20-40 minutes).
+ */
+var cfg = require('users/forestwatchng/forestwatchng:lib/config');
+var sites = require('users/forestwatchng/forestwatchng:lib/sites');
+
+var SITES = ['omo', 'gambari', 'obahills'];
+var THRESHOLD = -2.0;                       // dB, used for the map and hotspots
+var SWEEP = [-1.5, -2.0, -2.5, -3.0];       // checked in radar_check_<site>.csv
+var RECENT_MONTHS = 3;
+var MAX_HOTSPOTS = 150;
+var CRS = 'EPSG:32631';
+var SCALE = 20;
+var MIN_PX = Math.ceil(cfg.MIN_PATCH_HA * 1e4 / (SCALE * SCALE));    // 0.5 ha at 20 m = 13 pixels
+
+var START = ee.Date('2024-01-01');                                   // month 0; detections from month 12
+var END = ee.Date(cfg.LAST90_END);
+var N = END.difference(START, 'month').floor().add(1);              // months up to the current one
+var BASE = ee.Date('2014-12-31');
+var area = ee.Image.pixelArea().divide(1e4);
+var gfc = ee.Image('UMD/hansen/global_forest_change_2025_v1_13');
+var lossyear = gfc.select('lossyear').unmask(0);
+var forest24 = gfc.select('treecover2000').gte(cfg.TREE_COVER_MIN).and(lossyear.eq(0).or(lossyear.gt(24)));
+var stable = forest24.and(lossyear.neq(25));
+
+var s1 = ee.ImageCollection('COPERNICUS/S1_GRD')
+  .filter(ee.Filter.eq('instrumentMode', 'IW'))
+  .filter(ee.Filter.listContains('transmitterReceiverPolarisation', 'VH'))
+  .select('VH');
+
+// GFW integrated alerts (as in P4): first-alert day since 2014-12-31.
+var ALERTS_ID = 'projects/forma-250/assets/gfw_integrated_alerts/default_latest';
+var info = ee.data.getAsset(ALERTS_ID);
+var raw = (info.type === 'IMAGE_COLLECTION' || info.type === 'ImageCollection')
+  ? ee.ImageCollection(ALERTS_ID).mosaic() : ee.Image(ALERTS_ID);
+raw = raw.select(0);
+var gfwDay = raw.updateMask(raw.gt(0)).mod(10000).rename('gday');
+
+function monthDate(i) { return START.advance(ee.Number(i), 'month'); }
+function dateOf(d) { return ee.Algorithms.If(d, BASE.advance(ee.Number(d), 'day').format('YYYY-MM-dd'), 'none'); }
+
+SITES.forEach(function(site) {
+  var aoi = sites.aoi(site);
+  var reserve = sites.boundary(site);
+  var col = s1.filterBounds(aoi);
+
+  // Monthly composites (month 0 = Jan 2024)
+  var monthly = ee.List.sequence(0, N.subtract(1)).map(function(i) {
+    var d0 = monthDate(i);
+    var c = col.filterDate(d0, d0.advance(1, 'month'));
+    var img = ee.Image(ee.Algorithms.If(c.size().gt(0), c.median(), ee.Image.constant(0).rename('VH').updateMask(0)));
+    return img.focalMean(30, 'circle', 'meters').rename('VH').set('i', i);
+  });
+
+  // Normalised change for months 12 .. N-1 (same month a year earlier, minus stable-forest median)
+  function change(i) {
+    i = ee.Number(i);
+    var diff = ee.Image(monthly.get(i)).subtract(ee.Image(monthly.get(i.subtract(12))));
+    var med = diff.updateMask(stable).reduceRegion({reducer: ee.Reducer.median(), geometry: aoi,
+      scale: 200, crs: CRS, maxPixels: 1e9, bestEffort: true}).get('VH');
+    return diff.subtract(ee.Number(ee.Algorithms.If(med, med, 0)));
+  }
+  var changes = ee.List.sequence(12, N.subtract(1)).map(change);   // index k = month 12 + k
+
+  function detect(T) {
+    var flags = changes.map(function(c) { return ee.Image(c).lt(T).unmask(0); });
+    var K = flags.size();
+    var first = ee.Image(ee.List.sequence(0, K.subtract(2)).iterate(function(k, acc) {
+      k = ee.Number(k);
+      var both = ee.Image(flags.get(k)).and(ee.Image(flags.get(k.add(1))));
+      acc = ee.Image(acc);
+      return acc.where(acc.eq(0).and(both), k.add(1));               // 1 = Jan 2025
+    }, ee.Image(0)));
+    var prov = ee.Image(flags.get(K.subtract(1))).and(first.eq(0));
+    var m = first.where(prov, K).updateMask(forest24).unmask(0);
+    var any = m.gt(0);
+    var keep = any.selfMask().connectedPixelCount(100, true).reproject({crs: CRS, scale: SCALE}).gte(MIN_PX).unmask(0);
+    return ee.Image.cat(m.updateMask(keep).unmask(0).rename('month'),
+                        prov.and(keep).rename('provisional')).toByte().clip(aoi);
+  }
+
+  // ---- 1. Detection map at the chosen threshold ----
+  var det = detect(THRESHOLD);
+  Export.image.toDrive({image: det, description: 'radar_month_' + site, folder: 'forestsight',
+    fileNamePrefix: 'radar_month_' + site, region: aoi, crs: CRS, scale: SCALE, maxPixels: 1e10});
+
+  // ---- 2. Checks: thresholds against Hansen 2025, and against GFW alerts ----
+  var hansen25 = forest24.and(lossyear.eq(25));
+  var rows = ee.FeatureCollection(SWEEP.map(function(T) {
+    var d = detect(T).select('month');
+    var r25 = d.gte(1).and(d.lte(12));                                // detected in 2025
+    var near = hansen25.focalMax(60, 'circle', 'meters');             // allow 60 m for edges
+    var rNear = r25.focalMax(60, 'circle', 'meters');
+    var img = area.updateMask(r25).rename('radar25_ha')
+      .addBands(area.updateMask(r25.and(near)).rename('radar25_on_hansen_ha'))
+      .addBands(area.updateMask(hansen25).rename('hansen25_ha'))
+      .addBands(area.updateMask(hansen25.and(rNear)).rename('hansen25_found_ha'))
+      .addBands(area.updateMask(gfwDay.gte(3654).and(forest24)).rename('gfw_ha'))
+      .addBands(area.updateMask(gfwDay.gte(3654).and(forest24).and(d.gt(0))).rename('gfw_found_ha'));
+    var s = img.unmask(0).reduceRegion({reducer: ee.Reducer.sum(), geometry: aoi, scale: 30, crs: CRS,
+      maxPixels: 1e10, tileScale: 8});
+    // Days radar came before (+) or after (-) the first GFW alert, where both saw the same pixel.
+    var radarDay = d.subtract(1).multiply(30.44).add(15).add(3654);   // mid-month, days since 2014-12-31
+    var lead = gfwDay.subtract(radarDay).updateMask(d.gt(0).and(gfwDay.gte(3654))).rename('lead');
+    var ls = lead.reduceRegion({reducer: ee.Reducer.percentile([25, 50, 75]).combine(ee.Reducer.count(), '', true),
+      geometry: aoi, scale: 10, crs: CRS, maxPixels: 1e11, tileScale: 8});
+    var early = lead.gt(0).reduceRegion({reducer: ee.Reducer.mean(), geometry: aoi, scale: 10, crs: CRS,
+      maxPixels: 1e11, tileScale: 8});
+    return ee.Feature(null, s).set(ls).set({site: site, threshold_db: T, share_radar_first: early.get('lead')});
+  }));
+  Export.table.toDrive({collection: rows, description: 'radar_check_' + site, folder: 'forestsight',
+    fileNamePrefix: 'radar_check_' + site, fileFormat: 'CSV'});
+
+  // ---- 3. Recent clearings (last RECENT_MONTHS months), same driver and urgency rules as P4 ----
+  var K = N.subtract(12);                                             // newest month index
+  var recent = det.select('month').gt(K.subtract(RECENT_MONTHS));
+  var patches = recent.selfMask().reduceToVectors({geometry: aoi, crs: CRS, scale: SCALE,
+    geometryType: 'polygon', eightConnected: true, maxPixels: 1e10, tileScale: 8});
+  patches = area.updateMask(recent).rename('ha').reduceRegions({collection: patches,
+    reducer: ee.Reducer.sum().setOutputs(['area_ha']), scale: SCALE, crs: CRS, tileScale: 8})
+    .filter(ee.Filter.gte('area_ha', cfg.MIN_PATCH_HA));
+
+  var risk = ee.Image(cfg.ASSET_ROOT + '/risk_' + site + '_2024').select('risk_class').unmask(0);
+  var roads = ee.FeatureCollection('projects/sat-io/open-datasets/GRIP4/Africa').filterBounds(aoi.buffer(15000));
+  var built = ee.Image('JRC/GHSL/P2023A/GHS_BUILT_S/2020').select('built_surface').gt(500);
+  function dist(mask, maxM) {
+    return mask.unmask(0).gt(0).distance(ee.Kernel.euclidean(maxM, 'meters')).unmask(maxM).min(maxM)
+      .reproject({crs: CRS, scale: 50});
+  }
+  var stack = det.select('month').rename('m').addBands(det.select('provisional').rename('prov'))
+    .addBands(risk.rename('rc'))
+    .addBands(dist(ee.Image(0).byte().paint(roads, 1, 2), 10000).rename('d_road'))
+    .addBands(dist(built, 10000).rename('d_settle'));
+  var firms = ee.ImageCollection('FIRMS').select('T21');
+  var wri = ee.Image('projects/landandcarbon/assets/wri_gdm_drivers_forest_loss_1km/v1_3_2001_2025');
+  var WRI_NAMES = ee.List(['', 'permanent agriculture', 'hard commodities (mining, energy)', 'shifting cultivation',
+    'logging', 'wildfire', 'settlements and infrastructure', 'other natural disturbance']);
+
+  var hot = patches.map(function(f) {
+    var g = f.geometry();
+    var s = stack.reduceRegion({reducer: ee.Reducer.minMax().combine(ee.Reducer.mean(), '', true),
+      geometry: g, scale: SCALE, crs: CRS, maxPixels: 1e8, tileScale: 4});
+    var mFirst = ee.Number(ee.Algorithms.If(s.get('m_min'), s.get('m_min'), K));
+    var mLast = ee.Number(ee.Algorithms.If(s.get('m_max'), s.get('m_max'), K));
+    var areaHa = ee.Number(f.get('area_ha'));
+    var fd = monthDate(mFirst.add(11));
+    var fire = firms.filterDate(fd.advance(-30, 'day'), fd.advance(45, 'day')).max()
+      .reduceRegion({reducer: ee.Reducer.count(), geometry: g.buffer(1000), scale: 1000, maxPixels: 1e6}).get('T21');
+    fire = ee.Number(ee.Algorithms.If(fire, fire, 0));
+    var compact = ee.Number(4 * Math.PI).multiply(g.area(1)).divide(g.perimeter(1).pow(2));
+    var dSettle = ee.Number(ee.Algorithms.If(s.get('d_settle_mean'), s.get('d_settle_mean'), 99999));
+    var w = wri.reduceRegion({reducer: ee.Reducer.first(), geometry: g.centroid(10), scale: 1000, maxPixels: 1e6});
+    var wCls = ee.Number(ee.Algorithms.If(w.get('classification'), w.get('classification'), 0)).int();
+    var wProb = ee.Number(ee.Algorithms.If(wCls.gt(0),
+      ee.Number(w.get(ee.String('probability_').cat(wCls.format('%d')))).multiply(0.004), 0));
+    var wName = ee.String(WRI_NAMES.get(wCls));
+    var thin = compact.lt(0.2).and(areaHa.gte(0.3));
+    var driver = ee.Algorithms.If(fire.gt(0), 'fire', ee.Algorithms.If(thin, 'road or track',
+      ee.Algorithms.If(dSettle.lt(300), 'settlement expansion',
+        ee.Algorithms.If(wCls.gt(0), wName, ee.Algorithms.If(areaHa.gte(5), 'large clearing', 'small-scale clearing')))));
+    var source = ee.Algorithms.If(fire.gt(0), 'rule: NASA FIRMS fire within 1 km',
+      ee.Algorithms.If(thin, 'rule: long, thin patch', ee.Algorithms.If(dSettle.lt(300), 'rule: within 300 m of built-up land',
+        ee.Algorithms.If(wCls.gt(0), 'WRI/Google DeepMind drivers 1 km (2001-2025)', 'rule: size'))));
+    var rc = ee.Number(ee.Algorithms.If(s.get('rc_max'), s.get('rc_max'), 0)).int();
+    var inside = reserve.geometry().contains(g.centroid(10), 10);
+    var recency = ee.Number(30).multiply(ee.Number(1).subtract(K.subtract(mLast).divide(RECENT_MONTHS))).max(0).min(30);
+    var score = ee.Number(ee.List([10, 25, 40]).get(rc)).add(recency)
+      .add(areaHa.divide(5).min(1).multiply(20)).add(ee.Number(ee.Algorithms.If(inside, 10, 0))).round();
+    var prov = ee.Number(ee.Algorithms.If(s.get('prov_max'), s.get('prov_max'), 0));
+    var xy = g.centroid(10).coordinates();
+    return ee.Feature(g.simplify(20), {
+      site: site, source: 'Sentinel-1 radar (ForestSight)', score: score,
+      area_ha: areaHa.multiply(100).round().divide(100),
+      first_detected: monthDate(mFirst.add(11)).format('YYYY-MM'), last_detected: monthDate(mLast.add(11)).format('YYYY-MM'),
+      status: ee.Algorithms.If(prov.gt(0), 'provisional (newest month only)', 'confirmed (2 months)'),
+      confidence: ee.Algorithms.If(prov.gt(0), 'provisional', 'confirmed'),
+      inside_reserve: inside, risk_class: ee.List(['lower', 'top 20%', 'top 10%']).get(rc),
+      dist_road_m: ee.Algorithms.If(s.get('d_road_mean'), ee.Number(s.get('d_road_mean')).round(), null),
+      dist_settlement_m: ee.Algorithms.If(s.get('d_settle_mean'), ee.Number(s.get('d_settle_mean')).round(), null),
+      fire_detections: fire, driver: driver, driver_source: source,
+      wri_driver: ee.Algorithms.If(wCls.gt(0), wName, 'none'), wri_prob: wProb.multiply(100).round(),
+      size_class: ee.Algorithms.If(areaHa.gte(5), 'large (5 ha or more)', 'small (under 5 ha)'),
+      window_end: monthDate(K.add(11)).format('YYYY-MM'),
+      lon: ee.Number(xy.get(0)), lat: ee.Number(xy.get(1))
+    });
+  }).sort('score', false).limit(MAX_HOTSPOTS);
+  Export.table.toDrive({collection: hot, description: 'radar_hotspots_' + site, folder: 'forestsight',
+    fileNamePrefix: 'radar_hotspots_' + site, fileFormat: 'GeoJSON'});
+});
+
+print('Months: January 2024 to ' + cfg.LAST90_END.slice(0, 7) + ' (detections from January 2025). ' +
+      'Threshold ' + THRESHOLD + ' dB. Tasks created: click Run on each (9 tasks).');
