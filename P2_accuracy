@@ -25,7 +25,11 @@ var NAMES = ['forest', 'loss', 'non-forest'];
 var Z = 1.96;
 
 var ids = (ee.data.listAssets(cfg.ASSET_ROOT).assets || []).map(function(a) { return a.id || a.name; })
-  .filter(function(id) { return id.indexOf('/labels_v2_validate_' + SITE + '_') !== -1; });
+  .filter(function(id) {
+    // 'validation' also accepted: typing MODE = 'validation' in the labelling app still shows the
+    // validation points (anything but 'train'), only the file name differs.
+    return id.indexOf('/labels_v2_validate_' + SITE + '_') !== -1 || id.indexOf('/labels_v2_validation_' + SITE + '_') !== -1;
+  });
 print('Validation label files', ids);
 
 var labels = ee.FeatureCollection(ids.map(function(id) { return ee.FeatureCollection(id); })).flatten();
