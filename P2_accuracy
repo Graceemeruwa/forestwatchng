@@ -35,7 +35,7 @@ var joined = ee.Join.saveFirst('lab').apply(pts, labels, ee.Filter.equals({leftF
 joined.map(function(f) {
   var lab = ee.Feature(f.get('lab'));
   return f.set({ref: lab.get('class'), who: lab.get('labeller')});
-}).reduceColumns(ee.Reducer.toList(3), ['pid', 'stratum', 'ref']).get('list').evaluate(function(rows, err) {
+}).reduceColumns(ee.Reducer.toList(4), ['pid', 'stratum', 'ref', 'who']).get('list').evaluate(function(rows, err) {
   if (err) { print('Error', err); return; }
   var A = AREAS[SITE];
   var total = 0;
@@ -129,6 +129,16 @@ joined.map(function(f) {
   strata.forEach(function(h) { units[h].forEach(function(u) { cm[u[0]][u[1]]++; }); });
   print('Sample counts (rows = map: forest, loss, non-forest; columns = reference)', cm);
   // Reference class per stratum (shows where missed loss sits, e.g. in the buffer)
+  // Points where the map and the label disagree, to re-check in the labelling app (MODE = 'validate').
+  var RANGES = {abiodun: [0, 84], aishat: [84, 167], Olamilekan: [167, 250]};
+  var MAPNAME = {1: 'loss', 2: 'forest (buffer)', 3: 'forest', 4: 'non-forest'};
+  print('Disagreements to re-check (map vs label)', rows.filter(function(r) {
+    return r[2] !== null && r[2] !== undefined && r[2] !== -1 && MAP_CLASS[r[1]] !== r[2];
+  }).map(function(r) {
+    var rg = RANGES[r[3]] || [0, 250];
+    return 'pid ' + r[0] + ' | map: ' + MAPNAME[r[1]] + ' | label: ' + NAMES[r[2]] + ' | ' + r[3] +
+      ' | app: START=' + rg[0] + ', END=' + rg[1] + ', go to ' + (parseInt(r[0], 10) - rg[0] + 1);
+  }));
   print('Reference labels per stratum', strata.map(function(h) {
     var c = [0, 0, 0];
     units[h].forEach(function(u) { c[u[1]]++; });
