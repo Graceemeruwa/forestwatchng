@@ -32,15 +32,36 @@ var ids = (ee.data.listAssets(cfg.ASSET_ROOT).assets || []).map(function(a) { re
   });
 print('Validation label files', ids);
 
-var labels = ee.FeatureCollection(ids.map(function(id) { return ee.FeatureCollection(id); })).flatten();
+// Re-check files (LABELLER = 'recheck' in the labelling app) replace the original label of the
+// points they cover; the original is printed next to it.
+var isRecheck = function(id) { return id.indexOf('_recheck_') !== -1; };
+var mainIds = ids.filter(function(id) { return !isRecheck(id); });
+var recheckIds = ids.filter(isRecheck);
+var labels = ee.FeatureCollection(mainIds.map(function(id) { return ee.FeatureCollection(id); })).flatten();
+var rech = ee.FeatureCollection(recheckIds.map(function(id) { return ee.FeatureCollection(id); })).flatten();
 var pts = ee.FeatureCollection(cfg.ASSET_ROOT + '/valpts_' + SITE);
 var joined = ee.Join.saveFirst('lab').apply(pts, labels, ee.Filter.equals({leftField: 'pid', rightField: 'pid'}));
 
-joined.map(function(f) {
-  var lab = ee.Feature(f.get('lab'));
-  return f.set({ref: lab.get('class'), who: lab.get('labeller')});
-}).reduceColumns(ee.Reducer.toList(4), ['pid', 'stratum', 'ref', 'who']).get('list').evaluate(function(rows, err) {
+ee.Dictionary({
+  rows: joined.map(function(f) {
+    var lab = ee.Feature(f.get('lab'));
+    return f.set({ref: lab.get('class'), who: lab.get('labeller')});
+  }).reduceColumns(ee.Reducer.toList(4), ['pid', 'stratum', 'ref', 'who']).get('list'),
+  rech: recheckIds.length ? rech.reduceColumns(ee.Reducer.toList(2), ['pid', 'class']).get('list') : ee.List([])
+}).evaluate(function(res, err) {
   if (err) { print('Error', err); return; }
+  var rows = res.rows, changed = [];
+  var NM = ['forest', 'loss', 'non-forest'];
+  var fix = {};
+  res.rech.forEach(function(r) { if (r[1] !== -1) { fix[r[0]] = r[1]; } });
+  rows.forEach(function(r) {
+    if (fix[r[0]] !== undefined) {
+      if (fix[r[0]] !== r[2]) { changed.push('pid ' + r[0] + ': ' + NM[r[2]] + ' -> ' + NM[fix[r[0]]]); }
+      r[2] = fix[r[0]];
+      r[3] = r[3] + ' (re-checked)';
+    }
+  });
+  print('Re-checked points: ' + Object.keys(fix).length + ', label changed: ' + changed.length, changed);
   var A = AREAS[SITE];
   var total = 0;
   Object.keys(A).forEach(function(h) { total += A[h]; });
@@ -139,7 +160,7 @@ joined.map(function(f) {
   print('Disagreements to re-check (map vs label)', rows.filter(function(r) {
     return r[2] !== null && r[2] !== undefined && r[2] !== -1 && MAP_CLASS[r[1]] !== r[2];
   }).map(function(r) {
-    var rg = RANGES[r[3]] || [0, 250];
+    var rg = RANGES[String(r[3]).split(' ')[0]] || [0, 250];
     return 'pid ' + r[0] + ' | map: ' + MAPNAME[r[1]] + ' | label: ' + NAMES[r[2]] + ' | ' + r[3] +
       ' | app: START=' + rg[0] + ', END=' + rg[1] + ', go to ' + (parseInt(r[0], 10) - rg[0] + 1);
   }));
