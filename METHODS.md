@@ -47,7 +47,7 @@ source for the technical slide and the report. Scripts are in this repository; r
 
 **Cleaning**: loss kept only inside the forest mask, in patches of **0.5 ha or more** (national minimum patch size).
 
-**Not yet reported**: map area. The raw mapped loss (3,706 ha inside Omo) is not an estimate; see section 5.
+**Area**: the raw mapped loss (3,706 ha inside Omo; 3,481 ha in the validation strata) is not an estimate; the error-adjusted estimate is 5,830 ± 1,846 ha (section 5).
 
 ## 3b. Detection: monthly radar (all reserves)
 
@@ -109,10 +109,24 @@ Random patrols would catch about 10% and 20%. Oba Hills lost too little forest i
 - **Coverage limits found**: in Earth Engine the alerts end in **March 2026** (Omo: 18 Mar, Gambari: 28 Feb), and Oba Hills has almost none. Alerts cluster in the dry season.
 - Statistics are computed at the native 10 m; coarser scales average the date codes and give wrong dates.
 
-**Validation of the change map** (in progress; `P1_validation_sample`)
+**Validation of the change map** (`P1_validation_sample`, `P2_accuracy`; Omo)
 - Stratified random sample, labelled blind (the labelling app hides the map and Hansen in validate mode), following **Olofsson et al. (2014)**: 75 mapped loss, 50 buffer (mapped forest within 30 m of mapped loss, where missed loss hides), 75 stable forest, 50 non-forest.
 - Stratum areas (ha): mapped loss 3,481; buffer 3,528; stable forest 98,402; non-forest 26,496 (total 131,908).
-- Will report (`P2_accuracy`): overall, user's and producer's accuracy, loss F1, and error-adjusted areas with 95% confidence intervals, using stratified estimators for strata that differ from map classes (Stehman 2014), since the buffer stratum splits the mapped forest class.
+- Estimators: stratified estimators for strata that differ from map classes (Stehman 2014), since the buffer stratum splits the mapped forest class; areas and 95% confidence intervals follow Olofsson et al. (2014).
+- Labelling: 250 points split across three labellers (abiodun 0-83, aishat 84-166, Olamilekan 167-249), one label per point. Team rule: oil palm and cocoa farms are non-forest (FAO/EUDR).
+- **Re-check**: 28 points where the map and the first label disagreed most clearly (stable forest labelled loss; mapped loss labelled non-forest) were re-labelled by a different team member; 24 labels changed, 21 of them towards agreement with the map. The re-check label replaces the first label. Points where the map and the label agreed were not re-checked, so the accuracy below may be somewhat optimistic. Decided 8 Dec 2026: no further labelling for this round.
+
+| Omo, 250 points | User's accuracy (right when mapped) | Producer's accuracy (found by the map) | Estimated area (ha) | Mapped area (ha) |
+| --- | --- | --- | --- | --- |
+| Forest | 85.1% ± 7.5 | 99.0% ± 1.2 | 87,665 ± 7,711 | 101,930 |
+| Loss | 85.3% ± 8.1 | 50.9% ± 16.1 | 5,830 ± 1,846 | 3,481 |
+| Non-forest | 92.0% ± 7.6 | 63.5% ± 12.8 | 38,412 ± 7,895 | 26,496 |
+
+- Overall accuracy **86.5% ± 6.0**; loss F1 0.64. ± = 95% confidence interval.
+- Sample counts (rows = map forest, loss, non-forest; columns = reference): [86, 18, 21], [8, 64, 3], [1, 3, 46]. By stratum: mapped loss 8 / 64 / 3 (forest / loss / non-forest); buffer 21 / 18 / 11; stable forest 65 / 0 / 10; non-forest 1 / 3 / 46.
+- Reading: a mapped clearing is usually real, but the map misses about half of all loss, mostly next to existing clearings (18 of the 50 buffer points were labelled loss). Error-adjusted loss is about 1.7 times the mapped loss. Part of the buffer result may be labels placed a pixel off a clearing edge.
+- Before the re-check: overall 78.1% ± 7.4, loss user's 68% ± 10.6, producer's 12.9% ± 5.8, loss area 18,347 ± 7,846 ha (driven by 10 stable-forest points labelled loss in a stratum of 98,402 ha).
+- Gambari and Oba Hills: no validation sample; the same model is applied without a measured accuracy.
 
 ## 6. Prioritisation
 
@@ -126,7 +140,8 @@ Random patrols would catch about 10% and 20%. Oba Hills lost too little forest i
 
 - Hansen loss includes plantation harvest (Omo has teak and gmelina); part of the "loss" the risk model learns is planned harvesting.
 - Roads (GRIP4, about 2018) miss most forest tracks; settlements are fixed at 2020.
-- One labeller per training point.
+- One labeller per training point, and per validation point except the 28 re-checked disagreements (re-check targeted disagreements only).
+- Forest mask from Hansen 2000 tree cover counts tree crops (cocoa, oil palm) as forest; a 2020 FAO-definition baseline (JRC GFC2020) is proposed for the next run (docs/forest_baseline_options.md).
 - The optical change model compares two dry seasons once a year; the monthly radar detector is a simple threshold method without its own validation sample.
 - GFW alerts in Earth Engine stop in March 2026 for these reserves.
 
