@@ -1,0 +1,187 @@
+/**** P3 - Forest baseline comparison on the validation sample (owner: Abiodun) ****
+ * Scores the change map under different forest baselines, using the same 250 validation points
+ * and labels as P2 (adjudicated labels included). The sample strata stay as drawn in P1; only
+ * the map class at each point changes, so accuracy and area use the estimators for strata that
+ * differ from the map classes (Stehman 2014; Olofsson et al. 2014).
+ *
+ * Map under a baseline M (forest at the start of 2025):
+ *   loss        = change model says loss AND inside M, patches of 0.5 ha or more
+ *   forest      = change model says forest or loss AND inside M, and not loss
+ *   non-forest  = everything else
+ * Versions:
+ *   original  the map as validated in P2 (strata map classes)
+ *   hansen    Hansen tree cover 2000 >= 15% minus Hansen loss 2001-2024 (forest2025_<site>)
+ *   gfc2020   JRC GFC2020 V4 forest minus Hansen loss 2021-2024 (FAO/EUDR definition)
+ *   natural   gfc2020 AND Natural Forests of the World 2020 probability >= 0.52
+ *   tmf       JRC TMF undisturbed or degraded moist forest in December 2024
+ * Output: printed table; baseline_compare_<site>.csv in Drive folder 'forestsight' (EXPORT = true).
+ */
+var cfg = require('users/forestwatchng/forestwatchng:lib/config');
+var sites = require('users/forestwatchng/forestwatchng:lib/sites');
+
+var SITE = 'omo';
+var EXPORT = false;
+var NF_THRESHOLD = 0.52;     // Natural Forests of the World: probability for "natural forest"
+var AREAS = {omo: {1: 3481.1653, 2: 3527.9895, 3: 98402.0186, 4: 26496.3550}};
+var MAP_CLASS = {1: 1, 2: 0, 3: 0, 4: 2};
+var NAMES = ['forest', 'loss', 'non-forest'];
+var VERSIONS = ['hansen', 'gfc2020', 'natural', 'tmf'];
+var Z = 1.96;
+
+var region = sites.boundary(SITE).geometry();
+var classes = ee.Image(cfg.ASSET_ROOT + '/classes_' + SITE);          // 0 forest, 1 loss, 2 non-forest
+var lossyear = ee.Image('UMD/hansen/global_forest_change_2025_v1_13').select('lossyear').unmask(0);
+
+// ---- Baselines ----------------------------------------------------------------------
+var gfcCol = ee.ImageCollection('JRC/GFC2020/V4');
+var gfc = gfcCol.mosaic().select(0).unmask(0).eq(1);
+var gfcLess = gfc.and(lossyear.gte(21).and(lossyear.lte(24)).not());
+var nfImg = ee.ImageCollection('projects/nature-trace/assets/forest_typology/natural_forest_2020_v1_0_collection')
+  .mosaic().select('B0');
+var tmf = ee.ImageCollection('projects/JRC/TMF/v1_2025/AnnualChanges').mosaic().select('Dec2024');
+
+// Natural Forests probability: the scale is read from the data (0-1, 0-100 or 0-250).
+var nfMax = ee.Number(nfImg.reduceRegion({reducer: ee.Reducer.max(), geometry: region, scale: 100,
+  maxPixels: 1e9, tileScale: 4}).get('B0'));
+var nfScale = ee.Number(ee.Algorithms.If(nfMax.gt(100.5), 250, ee.Algorithms.If(nfMax.gt(1.5), 100, 1)));
+var natural = gfcLess.and(nfImg.unmask(0).gte(nfScale.multiply(NF_THRESHOLD)));
+
+var BASE = {
+  hansen: ee.Image(cfg.ASSET_ROOT + '/forest2025_' + SITE).unmask(0).eq(1),
+  gfc2020: gfcLess,
+  natural: natural,
+  tmf: tmf.unmask(0).eq(1).or(tmf.eq(2))
+};
+
+var minPixels = cfg.MIN_PATCH_HA * 10000 / (cfg.SCALE * cfg.SCALE);
+function mapUnder(M) {
+  var l = classes.eq(1).and(M);
+  l = l.and(l.selfMask().connectedPixelCount(64, true).gte(minPixels)).unmask(0);
+  var f = classes.lte(1).and(M).and(l.not());
+  return ee.Image(2).where(f, 0).where(l, 1).updateMask(classes.mask()).toByte();
+}
+var stack = ee.Image.cat(VERSIONS.map(function(v) { return mapUnder(BASE[v]).rename(v); }));
+
+// Mapped area per class and version (ha), inside the reserve
+var haImg = ee.Image.pixelArea().divide(1e4);
+var mapped = ee.Dictionary.fromLists(VERSIONS, VERSIONS.map(function(v) {
+  return haImg.addBands(stack.select(v)).reduceRegion({
+    reducer: ee.Reducer.sum().group({groupField: 1, groupName: 'cls'}),
+    geometry: region, scale: 10, maxPixels: 1e10, tileScale: 8
+  }).get('groups');
+}));
+
+// ---- Labels (same rules as P2) --------------------------------------------------------
+var ids = (ee.data.listAssets(cfg.ASSET_ROOT).assets || []).map(function(a) { return a.id || a.name; })
+  .filter(function(id) {
+    return id.indexOf('/labels_v2_validate_' + SITE + '_') !== -1 || id.indexOf('/labels_v2_validation_' + SITE + '_') !== -1;
+  });
+var isAdj = function(id) { return id.indexOf('_recheck_') !== -1; };
+var labels = ee.FeatureCollection(ids.filter(function(id) { return !isAdj(id); })
+  .map(function(id) { return ee.FeatureCollection(id); })).flatten();
+var adjIds = ids.filter(isAdj);
+var adj = ee.FeatureCollection(adjIds.map(function(id) { return ee.FeatureCollection(id); })).flatten();
+var pts = ee.FeatureCollection(cfg.ASSET_ROOT + '/valpts_' + SITE);
+var withMap = stack.sampleRegions({collection: pts, scale: 10, geometries: false, tileScale: 4});
+var joined = ee.Join.saveFirst('lab').apply(withMap, labels, ee.Filter.equals({leftField: 'pid', rightField: 'pid'}));
+
+ee.Dictionary({
+  rows: joined.map(function(f) { return f.set('ref', ee.Feature(f.get('lab')).get('class')); })
+    .reduceColumns(ee.Reducer.toList(3 + VERSIONS.length), ['pid', 'stratum', 'ref'].concat(VERSIONS))
+    .get('list'),
+  adj: adjIds.length ? adj.reduceColumns(ee.Reducer.toList(2), ['pid', 'class']).get('list') : ee.List([]),
+  mapped: mapped,
+  nfScale: nfScale,
+  gfcBands: gfcCol.first().bandNames()
+}).evaluate(function(res, err) {
+  if (err) { print('Error', err); return; }
+  print('GFC2020 band used', res.gfcBands[0], '| Natural Forests probability scale', res.nfScale);
+  var fix = {};
+  res.adj.forEach(function(r) { if (r[1] !== -1) { fix[r[0]] = r[1]; } });
+  var A = AREAS[SITE], total = 0;
+  Object.keys(A).forEach(function(h) { total += A[h]; });
+  var strata = Object.keys(A).map(function(h) { return parseInt(h, 10); });
+
+  function score(mapOf) {
+    var units = {};
+    strata.forEach(function(h) { units[h] = []; });
+    res.rows.forEach(function(r) {
+      var ref = fix[r[0]] !== undefined ? fix[r[0]] : r[2];
+      if (ref === null || ref === undefined || ref === -1) { return; }
+      units[r[1]].push([mapOf(r), ref]);
+    });
+    function mean(a) { return a.reduce(function(s, x) { return s + x; }, 0) / a.length; }
+    function propEst(yFn) {
+      var est = 0, v = 0;
+      strata.forEach(function(h) {
+        var u = units[h], n = u.length;
+        if (!n) { return; }
+        var W = A[h] / total, ys = u.map(yFn), m = mean(ys);
+        var s2 = n > 1 ? ys.reduce(function(s, y) { return s + (y - m) * (y - m); }, 0) / (n - 1) : 0;
+        est += W * m; v += W * W * s2 / n;
+      });
+      return {est: est, se: Math.sqrt(v)};
+    }
+    function ratioEst(yFn, xFn) {
+      var Y = 0, X = 0;
+      strata.forEach(function(h) {
+        var u = units[h];
+        if (!u.length) { return; }
+        var W = A[h] / total;
+        Y += W * mean(u.map(yFn)); X += W * mean(u.map(xFn));
+      });
+      if (X === 0) { return {est: null, se: null}; }
+      var R = Y / X, v = 0;
+      strata.forEach(function(h) {
+        var u = units[h], n = u.length;
+        if (n < 2) { return; }
+        var W = A[h] / total, ys = u.map(yFn), xs = u.map(xFn), my = mean(ys), mx = mean(xs);
+        var sy = 0, sx = 0, sxy = 0;
+        for (var i = 0; i < n; i++) {
+          sy += (ys[i] - my) * (ys[i] - my); sx += (xs[i] - mx) * (xs[i] - mx); sxy += (ys[i] - my) * (xs[i] - mx);
+        }
+        v += W * W * (sy + R * R * sx - 2 * R * sxy) / (n - 1) / n;
+      });
+      return {est: R, se: Math.sqrt(v / (X * X))};
+    }
+    var o = {oa: propEst(function(u) { return u[0] === u[1] ? 1 : 0; })};
+    o.ua = ratioEst(function(u) { return u[0] === 1 && u[1] === 1 ? 1 : 0; }, function(u) { return u[0] === 1 ? 1 : 0; });
+    o.pa = ratioEst(function(u) { return u[0] === 1 && u[1] === 1 ? 1 : 0; }, function(u) { return u[1] === 1 ? 1 : 0; });
+    o.ar = propEst(function(u) { return u[1] === 1 ? 1 : 0; });
+    o.f1 = (o.ua.est && o.pa.est) ? 2 * o.ua.est * o.pa.est / (o.ua.est + o.pa.est) : null;
+    o.nfua = ratioEst(function(u) { return u[0] === 2 && u[1] === 2 ? 1 : 0; }, function(u) { return u[0] === 2 ? 1 : 0; });
+    o.ffua = ratioEst(function(u) { return u[0] === 0 && u[1] === 0 ? 1 : 0; }, function(u) { return u[0] === 0 ? 1 : 0; });
+    return o;
+  }
+  function pct(e) { return e.est === null ? 'n/a' : (100 * e.est).toFixed(1) + ' +/- ' + (100 * Z * e.se).toFixed(1); }
+
+  var cols = ['original'].concat(VERSIONS), feats = [], lines = [];
+  cols.forEach(function(v, i) {
+    var o = score(function(r) { return v === 'original' ? MAP_CLASS[r[1]] : r[3 + VERSIONS.indexOf(v)]; });
+    var m = {0: 0, 1: 0, 2: 0};
+    if (v === 'original') { strata.forEach(function(h) { m[MAP_CLASS[h]] += A[h]; }); }
+    else { (res.mapped[v] || []).forEach(function(g) { m[g.cls] = g.sum; }); }
+    lines.push(v + ': overall ' + pct(o.oa) + ' | loss user\'s ' + pct(o.ua) + ', producer\'s ' + pct(o.pa) +
+      ', F1 ' + (o.f1 === null ? 'n/a' : o.f1.toFixed(2)) + ' | loss area ' + Math.round(o.ar.est * total) + ' +/- ' +
+      Math.round(Z * o.ar.se * total) + ' ha (mapped ' + Math.round(m[1]) + ') | forest user\'s ' + pct(o.ffua) +
+      ' | non-forest user\'s ' + pct(o.nfua) + ' | mapped forest ' + Math.round(m[0]) + ' ha');
+    feats.push(ee.Feature(null, {site: SITE, version: v, overall: o.oa.est, overall_ci: Z * o.oa.se,
+      loss_users: o.ua.est, loss_users_ci: o.ua.se === null ? null : Z * o.ua.se,
+      loss_producers: o.pa.est, loss_producers_ci: o.pa.se === null ? null : Z * o.pa.se, loss_f1: o.f1,
+      loss_area_ha: o.ar.est * total, loss_area_ci_ha: Z * o.ar.se * total, loss_mapped_ha: m[1],
+      forest_users: o.ffua.est, nonforest_users: o.nfua.est, forest_mapped_ha: m[0], nonforest_mapped_ha: m[2]}));
+  });
+  print('Baseline comparison (95% confidence intervals)', lines.join('\n'));
+  if (EXPORT) {
+    Export.table.toDrive({collection: ee.FeatureCollection(feats), description: 'baseline_compare_' + SITE,
+      folder: 'forestsight', fileNamePrefix: 'baseline_compare_' + SITE, fileFormat: 'CSV'});
+    print('Task created: run baseline_compare_' + SITE + ' in the Tasks tab.');
+  }
+});
+
+Map.centerObject(region, 11);
+Map.setOptions('SATELLITE');
+VERSIONS.forEach(function(v) {
+  Map.addLayer(BASE[v].selfMask().clip(region), {palette: ['1b7837']}, 'Forest baseline: ' + v, false);
+});
+Map.addLayer(ee.Image().paint(sites.boundary(SITE), 0, 2), {palette: ['ffffff']}, 'Reserve boundary');

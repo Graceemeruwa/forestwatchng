@@ -1,0 +1,72 @@
+/**** X1 - Export ForestSight's detected forest loss for the app (owner: Abiodun) ****
+ * Turns the change map saved by D6 (loss_<site>: forest loss between the 2024/25 and 2025/26
+ * dry seasons, patches of 0.5 ha or more) into patches the app can show and rank.
+ *
+ * Output (Google Drive, folder forestsight):
+ *   detected_loss_<site>.geojson   one feature per patch:
+ *     area_ha          patch area
+ *     risk_class       highest risk zone the patch touches on the 2024 risk map
+ *                      ('top 10%', 'top 20%', 'lower')
+ *     inside_reserve   patch centre inside the reserve boundary
+ *     hansen25_share   share of the patch that Hansen also mapped as 2025 loss (0-1)
+ *     lat, lon         patch centre
+ *     period           'dry 2024/25 to dry 2025/26'
+ *
+ * Run: set SITE, Run, then start the task in the Tasks tab. Omo has the validated change map.
+ */
+var cfg = require('users/forestwatchng/forestwatchng:lib/config');
+var sites = require('users/forestwatchng/forestwatchng:lib/sites');
+
+var SITE = 'omo';
+var CRS = 'EPSG:32631';
+var SIMPLIFY_M = 5;          // smooths the pixel edges of each patch for a lighter file
+
+var aoi = sites.aoi(SITE);
+var reserve = sites.boundary(SITE);
+var loss = ee.Image(cfg.ASSET_ROOT + '/loss_' + SITE).selfMask().rename('loss');
+var risk = ee.Image(cfg.ASSET_ROOT + '/risk_' + SITE + '_2024').select('risk_class').unmask(0);
+var forest = ee.Image(cfg.ASSET_ROOT + '/forest2025_' + SITE).unmask(0).eq(1);
+var hansen25 = ee.Image('UMD/hansen/global_forest_change_2025_v1_13').select('lossyear')
+  .unmask(0).eq(25).and(forest).rename('h25');
+
+var patches = loss.reduceToVectors({
+  geometry: aoi, crs: CRS, scale: cfg.SCALE, geometryType: 'polygon', eightConnected: true,
+  labelProperty: 'loss', maxPixels: 1e10, tileScale: 4
+});
+
+var stats = risk.rename('rc').addBands(hansen25);
+patches = stats.reduceRegions({
+  collection: patches,
+  reducer: ee.Reducer.max().forEach(['rc']).combine(ee.Reducer.mean().forEach(['h25']), null, false),
+  scale: cfg.SCALE, crs: CRS, tileScale: 4
+});
+// Outputs are named after the bands: rc (max) and h25 (mean)
+patches = patches.map(function(f) {
+  var g = f.geometry();
+  var c = g.centroid(10).coordinates();
+  var rc = ee.Number(ee.Algorithms.If(f.get('rc'), f.get('rc'), 0)).int();
+  var h = ee.Number(ee.Algorithms.If(f.get('h25'), f.get('h25'), 0));
+  return ee.Feature(g.simplify(SIMPLIFY_M), {
+    site: SITE,
+    area_ha: g.area(1).divide(10000).multiply(100).round().divide(100),
+    risk_class: ee.List(['lower', 'top 20%', 'top 10%']).get(rc),
+    inside_reserve: reserve.geometry().contains(g.centroid(10), 10),
+    hansen25_share: h.multiply(100).round().divide(100),
+    lon: ee.Number(c.get(0)).multiply(1e5).round().divide(1e5),
+    lat: ee.Number(c.get(1)).multiply(1e5).round().divide(1e5),
+    period: 'dry 2024/25 to dry 2025/26'
+  });
+}).filter(ee.Filter.gte('area_ha', cfg.MIN_PATCH_HA));
+
+print('Patches', patches.size());
+print('Total detected loss (ha)', patches.aggregate_sum('area_ha'));
+print('By risk zone (ha)', patches.reduceColumns(ee.Reducer.sum().group(1, 'zone'), ['area_ha', 'risk_class']));
+print('Example patches', patches.limit(5));
+
+Map.centerObject(reserve, 11);
+Map.setOptions('SATELLITE');
+Map.addLayer(loss, {palette: ['ff0000']}, 'Detected loss');
+Map.addLayer(ee.Image().paint(reserve, 0, 2), {palette: ['ffffff']}, 'Reserve boundary');
+
+Export.table.toDrive({collection: patches, description: 'detected_loss_' + SITE,
+  folder: 'forestsight', fileNamePrefix: 'detected_loss_' + SITE, fileFormat: 'GeoJSON'});

@@ -27,6 +27,8 @@ This repository mirrors the Earth Engine Code Editor repository
 | D4/D6/D7 | `D6_change_model` | Member 2 / Abiodun | `loss_<site>`, `classes_<site>` |
 | P1 | `P1_validation_sample` | Abiodun | `valpts_<site>` (250 blind validation points), `strata_<site>.csv` |
 | P2 | `P2_accuracy` | Abiodun | accuracy (OA, user's, producer's, F1) and error-adjusted areas with 95% CI; `accuracy_<site>.csv` |
+| P3 | `P3_baseline_compare` | Abiodun | accuracy and loss area under 4 forest baselines (Hansen, GFC2020, natural forest, TMF) on the P2 sample; `baseline_compare_<site>.csv` |
+| X1 | `X1_export_change_map` | Abiodun | `detected_loss_<site>.geojson` (ForestSight-detected loss patches, for the app) |
 | R1 | `R1_risk_inputs` | Abiodun | `risk_train_<site>`, `risk_feat_<site>_2024` |
 | R2 | `R2_risk_model` (STEP 1, 2, 3) | Abiodun | `risk_score_<site>_2024`, `risk_<site>_2024` (+ GeoTIFF in Drive) |
 | R3 | `R3_export_all` | Abiodun | all risk exports for every reserve (skips existing assets) |
