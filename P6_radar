@@ -12,6 +12,10 @@
  *   4. Confirmed when flagged in two consecutive months; the detection month is the first of the
  *      two. A flag in the newest month alone is kept as "provisional".
  *   5. Only forest at the end of 2024; patches of 0.5 ha or more (national definition).
+ *   6. Burn filter (BURN_FILTER): where a fire was seen that month or the month before (NASA FIRMS
+ *      active fire, or MODIS MCD64A1 burned area), a drop must last THREE consecutive months to
+ *      count. Burn scars in grass and woodland recover with the rains; cleared forest stays low.
+ *      'persist' (default) = this rule; 'mask' = never flag burned pixels; 'off' = no filter.
  *
  * Outputs (Drive folder 'forestsight'; one set per reserve):
  *   radar_month_<site>.tif        band 'month': first detection month (1 = Jan 2025, 2 = Feb ...,
@@ -24,6 +28,7 @@
  *                                 urgency and coordinates (same rules as P4_alerts)
  * Exports only. Click Run on each task. The Omo tasks are the heaviest (20-40 minutes).
  * Order: run with ASSET (and MAP_TO_DRIVE, CHECK) first; when radar_<site> exists, set only HOTSPOTS
+ * (to rerun after a change, delete the old radar_<site> asset first: exports do not overwrite)
  * to true and run again.
  */
 var cfg = require('users/forestwatchng/forestwatchng:lib/config');
@@ -40,6 +45,7 @@ var PARTS = {
 };
 var THRESHOLD = -2.0;                       // dB, used for the map and hotspots
 var SWEEP = [-1.5, -2.0, -2.5, -3.0];       // checked in radar_check_<site>.csv
+var BURN_FILTER = 'persist';                // 'persist', 'mask' or 'off' (see step 6)
 var RECENT_MONTHS = 3;
 var MAX_HOTSPOTS = 150;
 var CRS = 'EPSG:32631';
@@ -95,16 +101,38 @@ SITES.forEach(function(site) {
   }
   var changes = ee.List.sequence(12, N.subtract(1)).map(change);   // index k = month 12 + k
 
+  // Burned in month 12 + k or the month before (FIRMS active fire, MODIS burned area)
+  var burns = ee.List.sequence(12, N.subtract(1)).map(function(i) {
+    var d1 = monthDate(ee.Number(i).add(1)), d0 = monthDate(ee.Number(i).subtract(1));
+    var firms = ee.ImageCollection('FIRMS').filterDate(d0, d1).select('T21');
+    var fire = ee.Image(ee.Algorithms.If(firms.size().gt(0), firms.max().gt(0), ee.Image(0))).unmask(0);
+    var mcd = ee.ImageCollection('MODIS/061/MCD64A1').filterDate(d0, d1).select('BurnDate');
+    var burnt = ee.Image(ee.Algorithms.If(mcd.size().gt(0), mcd.max().gt(0), ee.Image(0))).unmask(0);
+    return fire.or(burnt).rename('burn');
+  });
+
   function detect(T) {
     var flags = changes.map(function(c) { return ee.Image(c).lt(T).unmask(0); });
     var K = flags.size();
     var first = ee.Image(ee.List.sequence(0, K.subtract(2)).iterate(function(k, acc) {
       k = ee.Number(k);
-      var both = ee.Image(flags.get(k)).and(ee.Image(flags.get(k.add(1))));
+      var f0 = ee.Image(flags.get(k)), f1 = ee.Image(flags.get(k.add(1)));
+      var both = f0.and(f1);
+      if (BURN_FILTER !== 'off') {
+        var burnt = ee.Image(burns.get(k)).or(ee.Image(burns.get(k.add(1))));
+        if (BURN_FILTER === 'mask') {
+          both = both.and(burnt.not());
+        } else {
+          var f2 = ee.Image(ee.Algorithms.If(k.add(2).lt(K), flags.get(ee.Number(ee.Algorithms.If(k.add(2).lt(K), k.add(2), k))), ee.Image(0)));
+          both = both.and(burnt.not().or(f2));
+        }
+      }
       acc = ee.Image(acc);
       return acc.where(acc.eq(0).and(both), k.add(1));               // 1 = Jan 2025
     }, ee.Image(0)));
-    var prov = ee.Image(flags.get(K.subtract(1))).and(first.eq(0));
+    var lastFlag = ee.Image(flags.get(K.subtract(1)));
+    if (BURN_FILTER === 'mask') { lastFlag = lastFlag.and(ee.Image(burns.get(K.subtract(1))).not()); }
+    var prov = lastFlag.and(first.eq(0));
     var m = first.where(prov, K).updateMask(forest24).unmask(0);
     var any = m.gt(0);
     var keep = any.selfMask().connectedPixelCount(100, true).reproject({crs: CRS, scale: SCALE}).gte(MIN_PX).unmask(0);
@@ -146,7 +174,7 @@ SITES.forEach(function(site) {
       geometry: aoi, scale: 10, crs: CRS, maxPixels: 1e11, tileScale: 8});
     var early = lead.gt(0).reduceRegion({reducer: ee.Reducer.mean(), geometry: aoi, scale: 10, crs: CRS,
       maxPixels: 1e11, tileScale: 8});
-    return ee.Feature(null, s).set(ls).set({site: site, threshold_db: T, share_radar_first: early.get('lead')});
+    return ee.Feature(null, s).set(ls).set({site: site, threshold_db: T, burn_filter: BURN_FILTER, share_radar_first: early.get('lead')});
   }));
   Export.table.toDrive({collection: rows, description: 'radar_check_' + site, folder: 'forestsight',
     fileNamePrefix: 'radar_check_' + site, fileFormat: 'CSV'});

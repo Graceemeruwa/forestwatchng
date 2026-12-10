@@ -57,9 +57,11 @@ Script: `P6_radar`. Purpose: detect clearing every month, in all weather, from J
 - Change = month minus the same month a year earlier, minus that month's median change over stable forest (removes seasons and reserve-wide wetness).
 - Flag when the change is below **-2.0 dB** (checked against -1.5, -2.5 and -3.0 dB in `radar_check_<site>.csv`); **confirmed** when flagged two months running (detection month = the first); a flag in the newest month alone is **provisional**.
 - Only forest at the end of 2024; patches of 0.5 ha or more (20 m grid).
+- **Burn filter**: where fire was seen that month or the month before (NASA FIRMS active fire or MODIS MCD64A1 burned area), the drop must last three months running to count; burn scars in grass and woodland recover with the rains, cleared forest stays low.
 - Checks: agreement with Hansen 2025 loss (both directions, 60 m tolerance) and with GFW alerts (share found; days radar came before or after the first alert).
 - Recent clearings (last 3 months) get the same driver and urgency rules as the GFW-based clearings.
-- Limits: a simple threshold detector, not validated with its own sample; radar responds to moisture and terrain, which the normalisation reduces but does not remove.
+- Results before the burn filter, Omo at -2.0 dB: 3,086 ha flagged in 2025, 1,664 ha of it on Hansen 2025 loss; 48% of Hansen's 3,705 ha found; radar first in 61% of areas shared with GFW alerts. Oba Hills: about 1,000 ha flagged against 47 ha of Hansen loss, which led to the burn filter.
+- A simple threshold detector; radar responds to moisture and terrain, which the normalisation reduces but does not remove.
 
 ## 4. Risk model ("where is clearing likely next")
 
