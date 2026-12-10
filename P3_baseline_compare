@@ -21,6 +21,10 @@ var sites = require('users/forestwatchng/forestwatchng:lib/sites');
 
 var SITE = 'omo';
 var EXPORT = false;
+// Which change map to score: '' = the validated optical map; '_embedding' or '_both' = maps from
+// D6_change_model with FEATURES = 'embedding' or 'both'. The 'original' row always shows the
+// validated map as scored in P2.
+var CHANGE_MAP_SUFFIX = '';
 var NF_THRESHOLD = 0.52;     // Natural Forests of the World: probability for "natural forest"
 var AREAS = {omo: {1: 3481.1653, 2: 3527.9895, 3: 98402.0186, 4: 26496.3550}};
 var MAP_CLASS = {1: 1, 2: 0, 3: 0, 4: 2};
@@ -29,7 +33,7 @@ var VERSIONS = ['hansen', 'gfc2020', 'natural', 'tmf'];
 var Z = 1.96;
 
 var region = sites.boundary(SITE).geometry();
-var classes = ee.Image(cfg.ASSET_ROOT + '/classes_' + SITE);          // 0 forest, 1 loss, 2 non-forest
+var classes = ee.Image(cfg.ASSET_ROOT + '/classes_' + SITE + CHANGE_MAP_SUFFIX);          // 0 forest, 1 loss, 2 non-forest
 var lossyear = ee.Image('UMD/hansen/global_forest_change_2025_v1_13').select('lossyear').unmask(0);
 
 // ---- Baselines ----------------------------------------------------------------------
@@ -165,7 +169,7 @@ ee.Dictionary({
       ', F1 ' + (o.f1 === null ? 'n/a' : o.f1.toFixed(2)) + ' | loss area ' + Math.round(o.ar.est * total) + ' +/- ' +
       Math.round(Z * o.ar.se * total) + ' ha (mapped ' + Math.round(m[1]) + ') | forest user\'s ' + pct(o.ffua) +
       ' | non-forest user\'s ' + pct(o.nfua) + ' | mapped forest ' + Math.round(m[0]) + ' ha');
-    feats.push(ee.Feature(null, {site: SITE, version: v, overall: o.oa.est, overall_ci: Z * o.oa.se,
+    feats.push(ee.Feature(null, {site: SITE, change_map: CHANGE_MAP_SUFFIX || 'optical', version: v, overall: o.oa.est, overall_ci: Z * o.oa.se,
       loss_users: o.ua.est, loss_users_ci: o.ua.se === null ? null : Z * o.ua.se,
       loss_producers: o.pa.est, loss_producers_ci: o.pa.se === null ? null : Z * o.pa.se, loss_f1: o.f1,
       loss_area_ha: o.ar.est * total, loss_area_ci_ha: Z * o.ar.se * total, loss_mapped_ha: m[1],
@@ -173,8 +177,8 @@ ee.Dictionary({
   });
   print('Baseline comparison (95% confidence intervals)', lines.join('\n'));
   if (EXPORT) {
-    Export.table.toDrive({collection: ee.FeatureCollection(feats), description: 'baseline_compare_' + SITE,
-      folder: 'forestsight', fileNamePrefix: 'baseline_compare_' + SITE, fileFormat: 'CSV'});
+    Export.table.toDrive({collection: ee.FeatureCollection(feats), description: 'baseline_compare_' + SITE + CHANGE_MAP_SUFFIX,
+      folder: 'forestsight', fileNamePrefix: 'baseline_compare_' + SITE + CHANGE_MAP_SUFFIX, fileFormat: 'CSV'});
     print('Task created: run baseline_compare_' + SITE + ' in the Tasks tab.');
   }
 });

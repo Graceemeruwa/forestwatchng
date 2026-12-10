@@ -25,6 +25,14 @@ var LABEL_SET = 'v2';
 // Round-2 calibration labels made before the expert session: not used for training.
 var EXCLUDE = ['labels_v2_train_omo_abiodun_100_129', 'labels_v2_train_omo_aishat_100_129'];
 var USE_LOW_CONF = false;        // true = also train on labels marked low confidence
+// Features for the Random Forest:
+//   'optical'   Sentinel-2 + Sentinel-1 dry-season composites (the validated map)
+//   'embedding' Google AlphaEarth satellite embeddings (64 bands per year): 2025 and 2025 - 2024
+//   'both'      both sets together
+// Maps from 'embedding' or 'both' are saved with that suffix (loss_<site>_embedding ...) and can be
+// scored on the validation sample with P3_baseline_compare (CHANGE_MAP_SUFFIX).
+var FEATURES = 'optical';
+var SUFFIX = FEATURES === 'optical' ? '' : '_' + FEATURES;
 
 var NAMES = ['stable forest', 'forest loss', 'non-forest'];
 var aoi = sites.aoi(SITE);
@@ -38,6 +46,17 @@ var raw = after.regexpRename('^(.*)$', 'a_$1')
   .addBands(after.subtract(before).regexpRename('^(.*)$', 'd_$1'))
   .focalMean(1, 'square', 'pixels')            // 3 x 3 pixels = the 30 m labelling box
   .clip(aoi);
+var optical = raw;
+if (FEATURES !== 'optical') {
+  var embCol = ee.ImageCollection('GOOGLE/SATELLITE_EMBEDDING/V1/ANNUAL').filterBounds(aoi);
+  var e24 = embCol.filterDate('2024-01-01', '2025-01-01').mosaic();
+  var e25 = embCol.filterDate('2025-01-01', '2026-01-01').mosaic();
+  print('AlphaEarth embedding images found: 2024', embCol.filterDate('2024-01-01', '2025-01-01').size(),
+    '2025', embCol.filterDate('2025-01-01', '2026-01-01').size());
+  var emb = e25.regexpRename('^(.*)$', 'e_$1').addBands(e25.subtract(e24).regexpRename('^(.*)$', 'de_$1'))
+    .focalMean(1, 'square', 'pixels').clip(aoi);
+  raw = FEATURES === 'embedding' ? emb : raw.addBands(emb);
+}
 // Fixed 10 m grid for training, area figures and exports (exact, but heavy).
 var stack = raw.reproject({crs: 'EPSG:32631', scale: 10});
 // Lighter version for viewing on the map only (Earth Engine picks the scale per zoom level).
@@ -109,7 +128,7 @@ function run(labels) {
 
   // Simple comparison method: forest pixel with an NBR drop below the threshold = loss.
   var simple = ee.Image(2).where(forest, 0)
-    .where(forest.and(stack.select('d_NBR').lt(NBR_DROP)), 1).rename('pred');
+    .where(forest.and(optical.select('d_NBR').lt(NBR_DROP)), 1).rename('pred');
   var simpleTest = simple.sampleRegions({collection: test, properties: ['class'], scale: 10, tileScale: 4})
     .errorMatrix('class', 'pred', [0, 1, 2]);
 
@@ -152,9 +171,9 @@ function run(labels) {
   Map.addLayer(labels, {color: 'yellow'}, 'Training points', false);
 
   if (EXPORT) {
-    Export.image.toAsset({image: loss, description: 'D7_loss_' + SITE, assetId: cfg.ASSET_ROOT + '/loss_' + SITE,
+    Export.image.toAsset({image: loss, description: 'D7_loss_' + SITE + SUFFIX, assetId: cfg.ASSET_ROOT + '/loss_' + SITE + SUFFIX,
       region: aoi, scale: 10, maxPixels: 1e10});
-    Export.image.toAsset({image: classes.toByte(), description: 'D7_classes_' + SITE, assetId: cfg.ASSET_ROOT + '/classes_' + SITE,
+    Export.image.toAsset({image: classes.toByte(), description: 'D7_classes_' + SITE + SUFFIX, assetId: cfg.ASSET_ROOT + '/classes_' + SITE + SUFFIX,
       region: aoi, scale: 10, maxPixels: 1e10});
   }
 }

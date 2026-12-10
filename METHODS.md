@@ -149,7 +149,7 @@ Random patrols would catch about 10% and 20%. Oba Hills lost too little forest i
 
 ## 8. Considered and not used
 
-- **AlphaEarth satellite embeddings** (Google DeepMind; annual, 2017-2025). Planned as extra features and as a comparison model. Status: to test, or drop with the reason recorded here.
+- **AlphaEarth satellite embeddings** (Google DeepMind; annual 64-band embeddings, `GOOGLE/SATELLITE_EMBEDDING/V1/ANNUAL`). Tested as change-model features in `D6_change_model` (FEATURES = 'embedding' or 'both': 2025 embedding and its change from 2024, on the same training labels), with the resulting map scored on the validation sample by `P3_baseline_compare` (CHANGE_MAP_SUFFIX).
 - Hansen or GFW alerts as training labels: not used, to keep training independent of the data we test against.
 
 ## References
