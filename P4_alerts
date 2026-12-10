@@ -21,7 +21,8 @@
  *     settlement, likely driver (rule-based, see below) and an urgency score (0-100).
  *   Likely driver (in this order; not a trained classifier):
  *     fire                    a NASA FIRMS fire detection within 1 km, 30 days before to 15 after
- *     road or track           long, thin patch (compactness 4*pi*A/P^2 under 0.2, 0.3 ha or more)
+ *     road or track           long, thin patch: compactness 4*pi*A/P^2 under 0.1, mean width (2A/P)
+ *                             20 m or less, length (P/2) 100 m or more
  *     settlement expansion    within 300 m of built-up land (GHSL 2020)
  *     otherwise               the dominant driver of the surrounding 1 km cell from the WRI / Google
  *                             DeepMind drivers of forest loss map (2001-2025, v1.3; 7 classes) with its
@@ -41,6 +42,10 @@ var SITES = ['omo', 'gambari', 'obahills'];
 var PART1 = true;
 var PART2 = true;
 var MAX_HOTSPOTS = 150;          // per reserve, highest urgency first
+// Road or track rule (a clearing shaped like a road): all three must hold.
+var ROAD_MAX_COMPACT = 0.1;      // 4*pi*A/P^2; 1 = round
+var ROAD_MAX_WIDTH_M = 20;       // mean width ~ 2A/P
+var ROAD_MIN_LENGTH_M = 100;     // length ~ P/2
 var CRS = 'EPSG:32631';
 
 var ALERTS_ID = 'projects/forma-250/assets/gfw_integrated_alerts/default_latest';
@@ -182,7 +187,11 @@ SITES.forEach(function(site) {
         .get('T21');
       fire = ee.Number(ee.Algorithms.If(fire, fire, 0));
       // Shape: compactness 4*pi*area/perimeter^2 (1 = round, low = long and thin).
-      var compact = ee.Number(4 * Math.PI).multiply(g.area(1)).divide(g.perimeter(1).pow(2));
+      var gA = g.area(1), gP = g.perimeter(1);
+      var compact = ee.Number(4 * Math.PI).multiply(gA).divide(gP.pow(2));
+      var widthM = gA.multiply(2).divide(gP);
+      var lengthM = gP.divide(2);
+      var isRoad = compact.lt(ROAD_MAX_COMPACT).and(widthM.lte(ROAD_MAX_WIDTH_M)).and(lengthM.gte(ROAD_MIN_LENGTH_M));
       var dSettle = ee.Number(ee.Algorithms.If(s.get('d_settle_mean'), s.get('d_settle_mean'), 99999));
       var w = wri.reduceRegion({reducer: ee.Reducer.first(), geometry: g.centroid(10), scale: 1000, maxPixels: 1e6});
       var wCls = ee.Number(ee.Algorithms.If(w.get('classification'), w.get('classification'), 0)).int();
@@ -191,11 +200,11 @@ SITES.forEach(function(site) {
       var wName = ee.String(WRI_NAMES.get(wCls));
       // Likely driver: specific local evidence first, then the WRI/DeepMind 1 km driver.
       var driver = ee.Algorithms.If(fire.gt(0), 'fire',
-        ee.Algorithms.If(compact.lt(0.2).and(areaHa.gte(0.3)), 'road or track',
+        ee.Algorithms.If(isRoad, 'road or track',
           ee.Algorithms.If(dSettle.lt(300), 'settlement expansion',
             ee.Algorithms.If(wCls.gt(0), wName, ee.Algorithms.If(areaHa.gte(5), 'large clearing', 'small-scale clearing')))));
       var source = ee.Algorithms.If(fire.gt(0), 'rule: NASA FIRMS fire within 1 km',
-        ee.Algorithms.If(compact.lt(0.2).and(areaHa.gte(0.3)), 'rule: long, thin patch',
+        ee.Algorithms.If(isRoad, 'rule: long, thin patch',
           ee.Algorithms.If(dSettle.lt(300), 'rule: within 300 m of built-up land',
             ee.Algorithms.If(wCls.gt(0), 'WRI/Google DeepMind drivers 1 km (2001-2025)', 'rule: size'))));
       var rc = ee.Number(ee.Algorithms.If(s.get('rc_max'), s.get('rc_max'), 0));
@@ -220,6 +229,8 @@ SITES.forEach(function(site) {
         dist_settlement_m: ee.Algorithms.If(s.get('d_settle_mean'), ee.Number(s.get('d_settle_mean')).round(), null),
         fire_detections: fire, driver: driver, driver_source: source,
         compactness: compact.multiply(100).round().divide(100),
+        width_m: widthM.round(),
+        length_m: lengthM.round(),
         wri_driver: ee.Algorithms.If(wCls.gt(0), wName, 'none'), wri_prob: wProb.multiply(100).round(),
         size_class: ee.Algorithms.If(areaHa.gte(5), 'large (5 ha or more)', 'small (under 5 ha)'),
         lon: ee.Number(xy.get(0)), lat: ee.Number(xy.get(1))
